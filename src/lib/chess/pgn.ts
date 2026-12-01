@@ -47,16 +47,24 @@ export function parseGames(pgnText: string): ParsedGame[] {
 }
 
 /**
+ * Una cabecera Event al principio de una línea: como en HEADER_LINE, sólo
+ * blancos delante, y un BOM o un espacio duro también lo son.
+ */
+const EVENT_LINE = /^[^\S\n]*\[Event\s+"/gm
+
+/**
  * Cabeceras Event del texto. Una llave sin cerrar en un comentario se traga el
  * resto y chessops no lanza: con menos partidas leídas que cabeceras, el PGN no
- * se ha leído entero.
+ * se ha leído entero. Sólo cuentan las que empiezan línea una vez separadas las
+ * partidas: info64 ha publicado restos de una cabecera a mitad de las jugadas
+ * («1-0 42. [Event "Campeonato 43. de…"]»), que no empiezan partida.
  */
 export function eventHeaders(pgnText: string): number {
-	return pgnText.match(/\[Event\s+"/g)?.length ?? 0
+	return separateGames(pgnText).match(EVENT_LINE)?.length ?? 0
 }
 
 const HEADER_LINE = /^\s*\[[A-Za-z0-9][A-Za-z0-9_+#=:-]*\s+"/
-const HEADER_AFTER_RESULT = /(1-0|0-1|1\/2-1\/2|\*)[ \t]*(?=\[[A-Za-z0-9][A-Za-z0-9_+#=:-]*\s+")/g
+const HEADER_AFTER_RESULT = /(1-0|0-1|1\/2-1\/2|\*)[^\S\n]*(?=\[[A-Za-z0-9][A-Za-z0-9_+#=:-]*\s+")/g
 
 /**
  * El estándar PGN separa las partidas con una línea en blanco, y chessops sólo

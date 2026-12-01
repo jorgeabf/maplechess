@@ -1049,6 +1049,7 @@ Decidido el 5-nov-2026, leído sólo su esquema (https://info64.org/api/3/schema
 - **Lecturas vacías, parciales o con otra forma:** ninguna sustituye lo guardado (guardas en `repo.ts` y en `info64/sync.ts`). Cada guarda que no deja guardar suma un aviso a `salud.*`, y la pasada sigue.
   - Una página sin título (`PageFormatError`) o un 404 fallan el paso a la primera (`failFast`, con `NonRetryableError`). Si info64 cambia su HTML, la pasada acaba pronto, con los fallos en `salud.info64`, en vez de gastar cinco reintentos por torneo.
   - Las fechas imposibles de las fuentes (mes 13, año 9999) se guardan como NULL (`validDate` en `src/lib/dates.ts`): con una así, `addDays` lanzaba y la pasada diaria fallaba entera.
+  - **Cabeceras `[Event` que no empiezan partida** (diciembre de 2026): el Campeonato de Asturias Individual Primera 2026 publicó, tras el resultado de una partida, un resto de cabecera a mitad de línea (`1-0 42. [Event "Campeonato 43. de…"]`, con un BOM delante) y, en la línea siguiente, la de verdad: 177 `[Event` para 176 partidas, y la guarda dejó la ronda 8 sin guardar. `eventHeaders` cuenta ahora sólo las que empiezan línea tras `separateGames`, con los mismos blancos que `HEADER_LINE` (también el BOM y el espacio duro), que también separa una cabecera pegada al resultado con uno de ellos en medio. La llave sin cerrar se sigue viendo. Queda un hueco: un resto así que traiga un resultado o jugadas se lee como parte de la partida anterior, sin aviso; en el caso visto sólo traía el Event.
 
 ### Partidas repetidas en info64
 
