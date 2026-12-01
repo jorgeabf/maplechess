@@ -1,5 +1,12 @@
 import { describe, expect, it } from 'vitest'
-import { OPENING_MOVES_PLIES, parseGames, parsePgnDate, parseRound, writeGame } from '../../src/lib/chess/pgn'
+import {
+	eventHeaders,
+	OPENING_MOVES_PLIES,
+	parseGames,
+	parsePgnDate,
+	parseRound,
+	writeGame
+} from '../../src/lib/chess/pgn'
 
 const NAJDORF = `[Event "Prueba"]
 [Site "?"]
@@ -108,6 +115,64 @@ describe('parseGames', () => {
 
 	it('lee varias partidas', () => {
 		expect(parseGames(`${NAJDORF}\n${NAJDORF}`)).toHaveLength(2)
+	})
+})
+
+describe('eventHeaders', () => {
+	const game = (round: string, moves: string) =>
+		[
+			'[Event "Abierto de Prueba"]',
+			`[Round "${round}"]`,
+			'[White "Supuesto Irreal, Otro"]',
+			'[Black "Inventado, Nadie"]',
+			'[Result "1-0"]',
+			'',
+			moves
+		].join('\n')
+	const BOM = '\uFEFF'
+	const NBSP = '\u00A0'
+
+	it('cuenta una cabecera por partida, también la pegada tras el resultado', () => {
+		const pgn = `${game('1.1', '1. e4 e5 2. Qh5 Nc6 3. Bc4 Nf6 4. Qxf7# 1-0')}${game('1.2', '1. d4 d5 1-0')}`
+		expect(eventHeaders(pgn)).toBe(2)
+		expect(parseGames(pgn)).toHaveLength(2)
+	})
+
+	it('no cuenta una cabecera rota a mitad de línea, que no empieza partida', () => {
+		// Así llegó en un PGN de info64 (diciembre de 2026): tras el resultado, un
+		// número de jugada, un BOM y una cabecera Event con números dentro; la de
+		// verdad, en la línea siguiente.
+		const remnant = `1-0 3. ${BOM}[Event "Abierto 4. de Prueba"]`
+		const broken = `${game('1.1', `1. e4 e5 2. Nf3 Nc6 ${remnant}`)}\n${game('2.1', '1. c4 1-0')}`
+		expect(eventHeaders(broken)).toBe(2)
+		const games = parseGames(broken)
+		expect(games.map((g) => [g.round, g.result, g.plyCount, g.illegalAt])).toEqual([
+			[1, '1-0', 4, undefined],
+			[2, '1-0', 1, undefined]
+		])
+	})
+
+	it('cuenta la cabecera que empieza línea tras un BOM o un espacio duro', () => {
+		for (const blank of [BOM, NBSP]) {
+			const pgn = `${game('1.1', '1. e4 1-0')}\n\n${blank}${game('1.2', '1. d4 1-0')}`
+			expect(eventHeaders(pgn)).toBe(2)
+			expect(parseGames(pgn)).toHaveLength(2)
+		}
+	})
+
+	it('sigue viendo más cabeceras que partidas si una llave sin cerrar se traga el resto', () => {
+		const swallowed = `${game('1.1', '1. e4 { sin cerrar 1-0')}\n\n${game('1.2', '1. d4 d5 1-0')}`
+		expect(eventHeaders(swallowed)).toBe(2)
+		expect(parseGames(swallowed).length).toBeLessThan(2)
+	})
+
+	it('también si entre el resultado y la cabecera pegada hay un BOM o un espacio duro', () => {
+		for (const blank of [BOM, NBSP]) {
+			const first = game('1.1', '1. e4 { sin cerrar e5 2. Nf3 1-0')
+			const swallowed = `${first}${blank}${game('1.2', '1. d4 d5 0-1')}`
+			expect(eventHeaders(swallowed)).toBe(2)
+			expect(parseGames(swallowed).length).toBeLessThan(2)
+		}
 	})
 })
 
