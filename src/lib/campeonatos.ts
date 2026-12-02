@@ -151,6 +151,7 @@ const EDITIONS: Record<Category, Edition[]> = {
 		info64(2015, 'xiii-campeonato-de-espana-de-veteranos-grupo-b')
 	],
 	'division-de-honor': [
+		info64(2026, 'team/ceclub-division-de-honor-2026'),
 		info64(2025, 'team/ceclub-division-de-honor-2025'),
 		info64(2024, 'team/ceclub-division-honor-1'),
 		info64(2023, 'team/ce-ceclub-division-de-honor-2023'),
