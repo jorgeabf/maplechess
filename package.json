@@ -31,16 +31,16 @@
   },
   "devDependencies": {
     "@astrojs/check": "0.9.12",
-    "@cloudflare/vitest-plugin": "1.8.5",
+    "@cloudflare/vitest-plugin": "1.9.2",
     "@resvg/resvg-js": "2.6.2",
-    "@types/node": "^24.19.2",
-    "@typescript-eslint/parser": "8.73.0",
+    "@types/node": "^24.19.4",
+    "@typescript-eslint/parser": "8.74.0",
     "eslint": "10.15.0",
-    "eslint-plugin-astro": "3.2.1",
+    "eslint-plugin-astro": "3.2.2",
     "playwright-core": "1.60.0",
     "typescript": "6.0.3",
-    "typescript-eslint": "8.73.0",
-    "vitest": "5.1.1",
-    "wrangler": "4.165.0"
+    "typescript-eslint": "8.74.0",
+    "vitest": "5.1.2",
+    "wrangler": "4.168.0"
   }
 }
