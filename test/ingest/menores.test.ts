@@ -68,6 +68,57 @@ describe('isMinorsTournament', () => {
 		}
 	})
 
+	it('reconoce la edad en inglés, hasta 14 años', () => {
+		for (const name of [
+			'Inventado Youth Championship | Age 10',
+			'Inventado Chess Festival Ages 8-10',
+			'Inventado Chess Festival Ages 5-7',
+			'Inventado Chess Festival Aged 8 to 10',
+			'Inventado Chess Festival Age 12 and under'
+		]) {
+			expect(isMinorsTournament(name), name).toBe(true)
+		}
+	})
+
+	it('deja la edad en inglés de esa edad en adelante, las de más de 14 y las siglas', () => {
+		for (const name of [
+			'Inventado Open Ages 12+',
+			'Inventado Open Age 12+',
+			'Inventado Open Age 14 and over',
+			'Inventado Open Ages 6 and up',
+			'Inventado Age Group 2030 | Under-17',
+			'Inventado Age-Group Team Championship 2030 Sub 16',
+			'Inventado Seniors Ages 65+',
+			'XII Torneo AGE 10ª edición',
+			'Torneo de Agés 8 rondas'
+		]) {
+			expect(isMinorsTournament(name), name).toBe(false)
+		}
+	})
+
+	it('reconoce el Mundial Cadete de la FIDE, aunque no diga la edad', () => {
+		for (const name of [
+			'FIDE World Cadet Championship 2030 | Combined',
+			'FIDE World Cadets Chess Championships 2030',
+			'Inventado World Cadet Rapid & Blitz 2030',
+			// Con el juvenil, sin un grupo de 15 a 18 años.
+			'FIDE World Cadet & Youth Rapid and Blitz 2030 | Combined'
+		]) {
+			expect(isMinorsTournament(name), name).toBe(true)
+		}
+	})
+
+	it('deja el cadete de fuera del Mundial y los grupos de 15 a 18 años del Mundial con el juvenil', () => {
+		for (const name of [
+			'Inventado Cadet Championship 2030',
+			'FIDE World Cadet & Youth Rapid and Blitz Chess Championships 2030 | Rapid | G18',
+			'Inventado World Cadets and Youth 2030 | O16',
+			'Inventado World Cadets 2030 U16'
+		]) {
+			expect(isMinorsTournament(name), name).toBe(false)
+		}
+	})
+
 	it('reconoce las categorías hasta infantil, también en catalán y gallego', () => {
 		for (const name of [
 			'Torneo de Navidad Inventado - PREBENJAMIN',
@@ -155,7 +206,11 @@ describe('isMinorsTournament', () => {
 			'Por Edades CTL Inventada 2026 Previa A',
 			'Finales Por Edades CTL Inventada 2022',
 			'Por edades Inventada CTL 2026 Final D',
-			'IV Memorial Inventado por Edades'
+			'IV Memorial Inventado por Edades',
+			// También sin «por».
+			'Circuito provincial edades Inventada/ Ninguna Parte',
+			'BLITZ Edades CTL 2030',
+			'Edades Inventadas 2030'
 		]) {
 			expect(isMinorsTournament(name), name).toBe(true)
 		}
@@ -181,7 +236,18 @@ describe('isMinorsTournament', () => {
 			'Campeonato por Edades Inventado S-50',
 			'Campeonato por Edades Inventado +60',
 			'Campeonato por Edades Inventado Senior',
-			'Campeonato por Edades Inventado Mayores de 50'
+			'Campeonato por Edades Inventado Mayores de 50',
+			'Campeonato Provincial de Edades Inventado 2030 SUB16',
+			'Final Edades U18 Masculino Inventada 2030',
+			'Torneo Edades Inventado 50+',
+			// «Edades» dentro de una frase.
+			'Torneo Inventado para todas las edades',
+			'I Open Las Edades del Hombre 2030',
+			'Torneo de las Tres Edades Inventado',
+			'Torneo Intergeneracional Todas Edades Inventado',
+			'Abierto Inventado a todas las categorías y edades',
+			'Torneo Inventado sin distinción de edades',
+			'Torneo Inventado de edades mixtas'
 		]) {
 			expect(isMinorsTournament(name), name).toBe(false)
 		}
@@ -260,6 +326,7 @@ describe('isListedMinors', () => {
 	it('reconoce los de la lista por su fuente y su clave', () => {
 		expect(isListedMinors('info64', 'torneo-infantil-de-navarres')).toBe(true)
 		expect(isListedMinors('lichess', 'xKQlu56P')).toBe(true)
+		expect(isListedMinors('info64', 'xv-fiesta-del-ajedrez-dos-hermanas-intantil-y-cadete')).toBe(true)
 		expect(isListedMinors('fca', 'torneo-infantil-de-navarres')).toBe(false)
 		expect(isListedMinors('info64', 'open-inventado')).toBe(false)
 	})
