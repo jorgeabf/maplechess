@@ -6,6 +6,7 @@
 //   POST /api/admin/sync  {"workflow":"info64","params":{"from":"","to":"","pairings":"only"}}
 //   POST /api/admin/sync  {"workflow":"info64","params":{"from":"2014-01-01","to":"2014-01-31","standings":"only","chain":{"until":"2026-10-23","months":1}}}
 //   POST /api/admin/sync  {"workflow":"info64","params":{"from":"2024-01-01","to":"2024-01-31","groups":"only","chain":{"until":"2026-11-07","months":1}}}
+//   POST /api/admin/sync  {"workflow":"info64","params":{"from":"","to":"","api":"ensayo"}}
 //   POST /api/admin/sync  {"workflow":"lichess"}
 //   POST /api/admin/sync  {"workflow":"lichess","params":{"rounds":["jQucOFAV"]}}
 //   POST /api/admin/sync  {"workflow":"fide","params":{"force":true}}
@@ -17,7 +18,7 @@
 //   GET  /api/admin/sync?workflow=info64&id=<instancia>
 import type { APIRoute } from 'astro'
 import { env } from 'cloudflare:workers'
-import { windowInstanceId, windowMode } from '../../../ingest/info64/sync'
+import { rehearsalInstanceId, windowInstanceId, windowMode } from '../../../ingest/info64/sync'
 
 const WORKFLOWS = {
 	info64: () => env.INFO64_SYNC,
@@ -52,14 +53,20 @@ export const POST: APIRoute = async ({ request }) => {
 
 	const params = body.params ?? {}
 	// Las ventanas de info64 llevan id predecible: relanzar la misma no la duplica.
-	const id =
-		body.workflow === 'info64' &&
+	// El ensayo, uno por noche: dos a la vez pedirían a info64 más de una vez por segundo.
+	const info64 = body.workflow === 'info64'
+	const windowed =
+		info64 &&
 		!params.keys &&
 		params.pairings !== 'only' &&
 		typeof params.from === 'string' &&
 		typeof params.to === 'string'
-			? windowInstanceId(params.from, params.to, windowMode(params))
-			: undefined
+	const id =
+		info64 && params.api === 'ensayo'
+			? rehearsalInstanceId(new Date())
+			: windowed
+				? windowInstanceId(params.from as string, params.to as string, windowMode(params))
+				: undefined
 	const instance = await WORKFLOWS[body.workflow]().create({ id, params: params as never })
 	return json({ id: instance.id, status: await instance.status() }, 201)
 }
