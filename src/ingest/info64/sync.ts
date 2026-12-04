@@ -39,9 +39,32 @@ import {
 import { isListedMinors, isMinorsTournament } from '../menores'
 import { isListedCopy } from '../repetidos'
 import { sensitiveName } from '../sensibles'
+import { API_HEADERS, apiTournamentsUrl, INFO64_URL, parseApiTournaments, type ApiTournament } from './api'
+import {
+	compareList,
+	compareSample,
+	countStoredTournaments,
+	emptyRehearsal,
+	loadStoredTournaments,
+	mergeDiffs,
+	pickSample,
+	readApiGames,
+	readApiParticipants,
+	readApiPlayedRound,
+	readApiRound,
+	readGamesPage,
+	readRoundPage,
+	readStandingsPage,
+	readTeamListing,
+	readTournamentPage,
+	roundToCompare,
+	sampleSize,
+	type ApiRehearsal,
+	type ApiSide,
+	type PageSide
+} from './ensayo'
 import {
 	ownLabel,
-	parseApiTournaments,
 	parseEvents,
 	parseGamesPage,
 	parseGroupPage,
@@ -52,14 +75,12 @@ import {
 	parseUpcomingRounds,
 	PageFormatError,
 	relatedGroup,
-	type ApiTournament,
 	type EventTournament,
 	type TournamentPlayer,
 	type TournamentType,
 	type UpcomingRound
 } from './parse'
 
-export const INFO64_URL = 'https://info64.org'
 const SOURCE = 'info64'
 
 export interface Info64SyncParams {
@@ -101,6 +122,14 @@ export interface Info64SyncParams {
 	 * encadenable con chain. Pide siempre después de la diaria (msUntilAfterDaily).
 	 */
 	groups?: 'only'
+	/**
+	 * 'ensayo': compara la API con lo guardado y con las páginas, sin escribir
+	 * nada (info64/ensayo.ts). Pide después de la diaria, como el grupo; from y
+	 * to no cuentan.
+	 */
+	api?: 'ensayo'
+	/** Torneos de la muestra del ensayo (REHEARSAL_SAMPLE, como mucho REHEARSAL_MAX_SAMPLE). */
+	muestra?: number
 }
 
 /** Lo que deja en su salida una ventana de sólo grupo. */
@@ -193,19 +222,16 @@ export const PAIRINGS_DAYS = 8
 /**
  * Torneos que el calendario no enseña: sus rondas no tienen fecha, y /events.json
  * sólo da rondas con fecha (medido el 11-nov-2026: 1.996 empezados desde 2014). La
- * diaria los busca en la lista de la API (/api/3/tournaments, de API_PAGE en
- * API_PAGE: unas 31 peticiones) y lee como mucho UNCALENDARED_PER_NIGHT, los más
+ * diaria los busca en la lista de la API (/api/3/tournaments, de 500 en 500:
+ * unas 31 peticiones) y lee como mucho UNCALENDARED_PER_NIGHT, los más
  * recientes primero: así entran los nuevos y, noche a noche, los que faltaban.
  */
 export const UNCALENDARED_PER_NIGHT = 300
-const API_PAGE = 500
 /**
  * Tope de páginas de la lista: unas 31 de 500. Llegar a él sin acabarla (la API
  * da menos por página o se dispara su total) es un fallo, no una lista a medias.
  */
 const API_MAX_PAGES = 100
-/** La API también se pide en inglés y en JSON, no la vista navegable de Django. */
-const API_HEADERS: RequestInit = { headers: { Accept: 'application/json' } }
 /** El primer día de la carga inicial: lo anterior no se carga. */
 export const UNCALENDARED_FROM = '2014-01-01'
 /**
@@ -286,9 +312,16 @@ async function dailyFinished(env: Env, today: string): Promise<boolean> {
 }
 
 export class Info64SyncWorkflow extends WorkflowEntrypoint<Env, Info64SyncParams> {
-	async run(event: WorkflowEvent<Info64SyncParams>, step: WorkflowStep): Promise<GroupsSummary | undefined> {
+	async run(
+		event: WorkflowEvent<Info64SyncParams>,
+		step: WorkflowStep
+	): Promise<GroupsSummary | ApiRehearsal | undefined> {
 		const params = event.payload
 		const db = this.env.DB
+		if (params.api === 'ensayo') {
+			await this.waitAfterDaily(step, 'ensayo')
+			return this.rehearseApi(step, sampleSize(params.muestra))
+		}
 		let groups: GroupsSummary | undefined
 		if (params.groups === 'only') {
 			await this.waitAfterDaily(step, 'ventana')
@@ -363,7 +396,7 @@ export class Info64SyncWorkflow extends WorkflowEntrypoint<Env, Info64SyncParams
 			if (finished) return
 			await step.sleep(`espera a la diaria ${at} ${i}`, DAILY_WAIT)
 		}
-		throw new Error(`info64: la diaria del ${today} no se ve acabada; no se pide el grupo`)
+		throw new Error(`info64: la diaria del ${today} no se ve acabada; no se pide nada`)
 	}
 
 	/**
@@ -551,7 +584,7 @@ export class Info64SyncWorkflow extends WorkflowEntrypoint<Env, Info64SyncParams
 	/**
 	 * La lista de la API, página a página, con sólo los torneos que pueden leerse
 	 * (uncalendaredCandidates), una vez cada uno. Cada página empieza donde acaba
-	 * la anterior: si la API da menos de API_PAGE, no se salta ninguno. Lanza si
+	 * la anterior: si la API da menos de las pedidas, no se salta ninguno. Lanza si
 	 * falla una página tras sus reintentos o si no acaba en API_MAX_PAGES.
 	 */
 	private async listApiTournaments(step: WorkflowStep, today: string): Promise<EventTournament[]> {
@@ -717,6 +750,146 @@ export class Info64SyncWorkflow extends WorkflowEntrypoint<Env, Info64SyncParams
 		}
 		console.log(`[info64] ${params.from}…${params.to}: grupos ${JSON.stringify(summary)}`)
 		return summary
+	}
+
+	/**
+	 * Ensayo de la API (api: 'ensayo'): la lista entera frente a lo guardado y una
+	 * muestra de los cambiados hace menos, leída por la API y por las páginas. No
+	 * escribe nada, ni la salud. Mira la franja antes de cada página de la lista y
+	 * de cada torneo y se para al salir de ella o tras UNCALENDARED_MAX_FAILURES
+	 * torneos fallidos seguidos (info64 no responde); uno que falla no para los demás.
+	 */
+	private async rehearseApi(step: WorkflowStep, size: number): Promise<ApiRehearsal> {
+		const db = this.env.DB
+		const report = emptyRehearsal()
+		const start = await step.do('ensayo inicio', async () => ({
+			today: isoDate(new Date()),
+			// La de las huellas de los nombres (ensayo.ts): la misma en todos los pasos de la instancia.
+			salt: crypto.randomUUID(),
+			// Como la diaria: ni los excluidos ni los que ya descartó por su página.
+			excluded: [...(await loadExcluded(db, SOURCE)), ...(await loadUncalendaredState(db)).descartados]
+		}))
+		const { today, salt } = start
+		const ctx = { excluded: new Set(start.excluded), today, from: UNCALENDARED_FROM }
+		const open = (at: string) => step.do(`ensayo franja ${at}`, async () => msUntilAfterDaily(new Date()) === 0)
+
+		let sample: ApiTournament[] = []
+		// Los ya vistos: uno que cambia durante el ensayo sube en la lista y saldría dos veces.
+		const seen = new Set<string>()
+		try {
+			let offset = 0
+			for (let page = 0; ; page++) {
+				if (page === API_MAX_PAGES) throw new Error(`la lista no acaba en ${API_MAX_PAGES} páginas`)
+				if (!(await open(`lista ${offset}`))) {
+					report.parada = 'franja'
+					return report
+				}
+				const from = offset
+				const result = await this.rehearsalRead(step, `lista ${from}`, async () => {
+					const list = parseApiTournaments(await fetchText(apiTournamentsUrl(from), API_HEADERS))
+					const keys = list.tournaments.map((t) => t.key)
+					return {
+						count: list.count,
+						rows: list.rows,
+						keys,
+						...compareList(list.tournaments, await loadStoredTournaments(db, keys), ctx, seen),
+						sample: from === 0 ? pickSample(list.tournaments, ctx, size) : []
+					}
+				})
+				for (const key of result.keys) seen.add(key)
+				if (from === 0) sample = result.sample
+				report.lista.api = result.count
+				report.lista.comparados += result.comparados
+				report.lista.faltan += result.faltan
+				mergeDiffs(report.lista.diferencias, result.diferencias)
+				offset += result.rows
+				if (offset >= result.count) break
+				if (result.rows === 0) throw new Error(`la lista se acaba en ${offset} de ${result.count}`)
+			}
+		} catch (error) {
+			report.lista.fallo = String(error)
+			console.warn(`[info64] ensayo de la API, lista: ${String(error)}`)
+		}
+		report.lista.guardados = await step.do('ensayo guardados', () => countStoredTournaments(db))
+
+		report.muestra.torneos = sample.length
+		let failures = 0
+		for (const t of sample) {
+			if (!(await open(t.key))) {
+				report.parada = 'franja'
+				break
+			}
+			try {
+				const sides = await this.rehearseTournament(step, t, today, salt)
+				if (sides) {
+					compareSample(t.key, sides[0], sides[1], report.muestra)
+					report.muestra.leidos++
+				} else {
+					report.muestra.omitidos.push(t.key)
+				}
+				failures = 0
+			} catch (error) {
+				report.muestra.fallidos.push(t.key)
+				console.warn(`[info64] ensayo de la API, ${t.key}: ${String(error)}`)
+				if (++failures === UNCALENDARED_MAX_FAILURES) {
+					report.parada = 'fallos'
+					break
+				}
+			}
+		}
+		const { lista, muestra } = report
+		const count = (diffs: object) => Object.keys(diffs).length
+		console.log(
+			`[info64] ensayo de la API: lista ${lista.comparados} de ${lista.api}, ${count(lista.diferencias)} diferencias; ` +
+				`muestra ${muestra.leidos} de ${muestra.torneos}, ${count(muestra.diferencias)} diferencias`
+		)
+		return report
+	}
+
+	/** Un paso del ensayo que pide a info64, con su pausa también si falla. */
+	private async rehearsalRead<T extends Rpc.Serializable<T>>(
+		step: WorkflowStep,
+		name: string,
+		fn: () => Promise<T>
+	): Promise<T> {
+		try {
+			return await step.do(`ensayo ${name}`, UNCALENDARED_STEP, () => failFast(fn))
+		} finally {
+			await step.sleep(`pausa ensayo ${name}`, PAUSE)
+		}
+	}
+
+	/**
+	 * Un torneo de la muestra, por las páginas y por la API, cada petición en su
+	 * paso. Null si es de menores por el nombre o el rótulo de su página: como la
+	 * ingesta (syncTournament), no se lee más.
+	 */
+	private async rehearseTournament(
+		step: WorkflowStep,
+		t: ApiTournament,
+		today: string,
+		salt: string
+	): Promise<[PageSide, ApiSide] | null> {
+		const read = <T extends Rpc.Serializable<T>>(what: string, fn: () => Promise<T>) =>
+			this.rehearsalRead(step, `${what} ${t.key}`, fn)
+		const team = t.type === 'team'
+		const page = await read('página', () => readTournamentPage(t.key, salt))
+		const startDate = page.tournament.startDate ?? t.startDate
+		const label = ownLabel(page.tournament.related, t.key)
+		if (isMinorsTournament(page.tournament.name, startDate) || isMinorsTournament(label, startDate)) return null
+		const players = team ? await read('plantilla', () => readTeamListing(t.key, salt)) : page.players
+		const standings = await read('clasificación', () => readStandingsPage(t.key))
+		const games = await read('partidas', () => readGamesPage(t.key))
+		const participants = await read('api participantes', () => readApiParticipants(t.key, salt))
+		const apiGames = await read('api partidas', () => readApiGames(t.key))
+		const played = team ? null : await read('api rondas', () => readApiPlayedRound(t.key))
+		const n = team ? null : roundToCompare(t, today)
+		const round = n === null ? null : await read(`ronda ${n}`, () => readRoundPage(t.key, n, salt))
+		const apiRound = n === null ? null : await read(`api ronda ${n}`, () => readApiRound(t.key, n, salt))
+		return [
+			{ tournament: page.tournament, players, standings, games, round },
+			{ tournament: t, ...participants, games: apiGames, played, round: apiRound }
+		]
 	}
 
 	/**
@@ -923,11 +1096,6 @@ export function selectUncalendared(
 	return selectPending(candidates, withEnd, today, false)
 		.sort((a, b) => b.firstRound.localeCompare(a.firstRound) || a.key.localeCompare(b.key))
 		.slice(0, limit)
-}
-
-/** Una página de la lista de torneos de la API de info64. */
-export function apiTournamentsUrl(offset: number): string {
-	return `${INFO64_URL}/api/3/tournaments?limit=${API_PAGE}&offset=${offset}`
 }
 
 /**

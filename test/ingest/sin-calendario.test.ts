@@ -1,8 +1,8 @@
 import { env, type WorkflowEvent, type WorkflowStep, type WorkflowStepConfig } from 'cloudflare:workers'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { PageFormatError, parseApiTournaments, type ApiTournament, type EventTournament } from '../../src/ingest/info64/parse'
+import { apiTournamentsUrl, parseApiTournaments, type ApiTournament } from '../../src/ingest/info64/api'
+import { PageFormatError, type EventTournament } from '../../src/ingest/info64/parse'
 import {
-	apiTournamentsUrl,
 	Info64SyncWorkflow,
 	selectUncalendared,
 	uncalendaredCandidates,
@@ -40,21 +40,25 @@ const page = {
 	]
 }
 
+const EMPTY = { city: null, timeControl: null, lastUpdate: null, broadcasts: [], rounds: [], related: [] }
+
 describe('parseApiTournaments', () => {
-	it('lee el slug, el nombre, el tipo y las fechas, y nada más', () => {
+	it('lee el slug, el nombre, el tipo, las fechas y lo demás que se guarda, y nada del árbitro', () => {
 		const { count, rows, tournaments } = parseApiTournaments(JSON.stringify(page))
 		expect(count).toBe(3)
 		// La fila del slug raro cuenta: la página siguiente empieza tras ella.
 		expect(rows).toBe(3)
 		expect(tournaments).toEqual([
 			{
+				...EMPTY,
 				key: 'open-inventado-2026',
 				type: 'individual',
 				name: 'Open Inventado 2026',
 				startDate: '2026-10-03',
-				endDate: '2026-10-04'
+				endDate: '2026-10-04',
+				city: 'Ninguna Parte'
 			},
-			{ key: 'team/liga-inventada-2026', type: 'team', name: 'Liga Inventada & Cía', startDate: '2026-09-20', endDate: null }
+			{ ...EMPTY, key: 'team/liga-inventada-2026', type: 'team', name: 'Liga Inventada & Cía', startDate: '2026-09-20', endDate: null }
 		])
 		expect(JSON.stringify(tournaments)).not.toContain('Supuesto')
 	})
@@ -75,6 +79,7 @@ describe('parseApiTournaments', () => {
 })
 
 const api = (key: string, startDate: string | null, endDate: string | null = startDate, name = key): ApiTournament => ({
+	...EMPTY,
 	key,
 	type: key.startsWith('team/') ? 'team' : 'individual',
 	name,
