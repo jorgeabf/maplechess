@@ -18,8 +18,7 @@
 //   GET  /api/admin/sync?workflow=info64&id=<instancia>
 import type { APIRoute } from 'astro'
 import { env } from 'cloudflare:workers'
-import { windowInstanceId, windowMode } from '../../../ingest/info64/sync'
-import { isoDate } from '../../../lib/dates'
+import { rehearsalInstanceId, windowInstanceId, windowMode } from '../../../ingest/info64/sync'
 
 const WORKFLOWS = {
 	info64: () => env.INFO64_SYNC,
@@ -54,7 +53,7 @@ export const POST: APIRoute = async ({ request }) => {
 
 	const params = body.params ?? {}
 	// Las ventanas de info64 llevan id predecible: relanzar la misma no la duplica.
-	// El ensayo, uno por día: dos a la vez pedirían a info64 más de una vez por segundo.
+	// El ensayo, uno por noche: dos a la vez pedirían a info64 más de una vez por segundo.
 	const info64 = body.workflow === 'info64'
 	const windowed =
 		info64 &&
@@ -64,7 +63,7 @@ export const POST: APIRoute = async ({ request }) => {
 		typeof params.to === 'string'
 	const id =
 		info64 && params.api === 'ensayo'
-			? `info64-ensayo-${isoDate(new Date())}`
+			? rehearsalInstanceId(new Date())
 			: windowed
 				? windowInstanceId(params.from as string, params.to as string, windowMode(params))
 				: undefined

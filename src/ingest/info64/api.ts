@@ -1,10 +1,11 @@
 // Lectura de la API de info64 (/api/3/, docs/decisiones.md#api-de-info64).
 //
 // Da lo mismo que sus páginas (comprobado de madrugada del 28-nov al 4-dic-2026)
-// con muchas menos peticiones. De cada torneo sólo se leen los campos que se
-// guardan: ni los árbitros ni el texto libre. De cada jugador, tampoco la fecha
-// de nacimiento, el sexo, el club (origin), `info` ni el ID nacional, aunque
-// vengan llenos: lo que no se lee no puede guardarse ni registrarse.
+// con muchas menos peticiones. Sólo se leen los campos que se usan: de cada
+// torneo, ni los árbitros ni el texto libre; de cada jugador, ni la fecha de
+// nacimiento, ni el sexo, ni el club (origin), ni `info` ni el ID nacional, aunque
+// vengan llenos; de los equipos, ni el correo ni el capitán. Lo que no se lee no
+// puede guardarse ni registrarse.
 import { plausibleFideId, plausibleRating } from '../../lib/chess/rating'
 import { validDate } from '../../lib/dates'
 import type { RelatedTournament } from '../../lib/db/tournaments'
@@ -26,6 +27,13 @@ const API_URL = `${INFO64_URL}/api/3`
 
 /** La API también se pide en inglés y en JSON, no la vista navegable de Django. */
 export const API_HEADERS: RequestInit = { headers: { Accept: 'application/json' } }
+
+/**
+ * Páginas de la lista de torneos que se piden como mucho: hay unas 31 de 500.
+ * Llegar al tope sin acabarla (la API da menos por página o se dispara su total)
+ * es un fallo, no una lista a medias.
+ */
+export const API_MAX_PAGES = 100
 
 /** Torneos por página de la lista (/tournaments): unas 31 páginas. */
 const API_PAGE = 500
@@ -107,11 +115,12 @@ const SLUG = /^[-a-zA-Z0-9_]+$/
 
 /**
  * La hora del calendario es texto libre del organizador («9:00», «1000»): se
- * entiende con dos cifras de minutos tras la hora, con o sin separador.
+ * entiende con dos cifras de minutos tras la hora, con o sin separador, y
+ * quizá los segundos («16:30:00»).
  */
 export function apiStartsAt(date: unknown, time: unknown): string | null {
 	const day = validDate(typeof date === 'string' ? date : null)
-	const match = typeof time === 'string' ? /^(\d{1,2})\D?(\d{2})$/.exec(time.trim()) : null
+	const match = typeof time === 'string' ? /^(\d{1,2})\D?(\d{2})(?::\d{2})?$/.exec(time.trim()) : null
 	if (!day || !match) return null
 	const [hours, minutes] = [Number(match[1]), Number(match[2])]
 	if (hours > 23 || minutes > 59) return null
@@ -124,7 +133,8 @@ function calendar(value: unknown): ApiRound[] {
 		.flatMap((r: Row): ApiRound[] => {
 			const round = toInt(r?.number)
 			if (!round) return []
-			return [{ round, date: validDate(typeof r.date === 'string' ? r.date : null), startsAt: apiStartsAt(r.date, r.time) }]
+			const date = validDate(typeof r.date === 'string' ? r.date : null)
+			return [{ round, date, startsAt: apiStartsAt(r.date, r.time) }]
 		})
 		.sort((a, b) => a.round - b.round)
 }

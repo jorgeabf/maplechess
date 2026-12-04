@@ -3,9 +3,10 @@
 // lo que dan hoy las páginas, sin escribir nada. Aquí, lo que se lee de cada lado
 // y las comparaciones; los pasos del Workflow, en sync.ts (rehearseApi).
 //
-// Ni la salida ni lo que guarda cada paso llevan nombres de jugadores: cada uno
-// pasa a una huella con la sal de la instancia (namePrint). La salida sólo lleva
-// recuentos y, de ejemplo, claves de torneo y números iniciales.
+// Ni la salida ni lo que guarda cada paso llevan el nombre ni el FIDE ID de un
+// jugador: pasan a una huella con la sal de la instancia (print). Y de un torneo
+// de menores no queda más que la marca. La salida sólo lleva recuentos y, de
+// ejemplo, claves de torneo y números iniciales.
 import { eventHeaders, parseGames } from '../../lib/chess/pgn'
 import type { RelatedTournament } from '../../lib/db/tournaments'
 import { fetchText, HttpError } from '../http'
@@ -29,6 +30,7 @@ import {
 } from './api'
 import {
 	ownLabel,
+	PageFormatError,
 	parseGamesPage,
 	parseRoundPage,
 	parseStandingsPage,
@@ -201,20 +203,23 @@ export function groupDiff(stored: RelatedTournament[] | null, api: RelatedTourna
  * la URL (/broadcast/{torneo}/…): saber de qué torneo es una ronda pide a lichess.
  */
 export function sameBroadcast(a: string, b: string): boolean {
-	const norm = (url: string) => url.replace(/[?#].*$/, '').replace(/\/+$/, '').toLowerCase()
+	// Sin pasar a minúsculas: los id de lichess las distinguen.
+	const norm = (url: string) => url.replace(/[?#].*$/, '').replace(/\/+$/, '')
 	if (norm(a) === norm(b)) return true
 	const [ra, rb] = [parseBroadcastUrl(a), parseBroadcastUrl(b)]
 	if (!ra || !rb) return false
 	if (ra.kind === rb.kind) return ra.id === rb.id
-	const slug = (url: string) => new URL(url).pathname.split('/').filter(Boolean)[1]?.toLowerCase()
+	const slug = (url: string) => new URL(url).pathname.split('/').filter(Boolean)[1]
 	return slug(a) === slug(b)
 }
 
 /**
  * Una página de la lista frente a lo guardado: los campos del torneo, el grupo y,
  * si sus partidas son de lichess, si la API trae esa retransmisión. Los de
- * `seen` ya se compararon en otra página: la lista va por last_update, y uno que
- * cambia durante el ensayo puede salir dos veces.
+ * `seen` ya salieron en una página anterior: la lista va por last_update y, si
+ * uno cambia durante el ensayo, sube a la cabeza y los de detrás bajan un
+ * puesto, así que el último de una página sale también en la siguiente. (El que
+ * sube no se vuelve a leer: para el ensayo no importa.)
  */
 export function compareList(
 	tournaments: ApiTournament[],
@@ -264,8 +269,9 @@ export function compareList(
 
 /**
  * La muestra: de la primera página de la lista (la de los cambiados hace menos),
- * los que la ingesta leería, en su orden, con hasta un quinto con retransmisión
- * primero y hasta un tercio por equipos, hasta `size`.
+ * los que la ingesta leería, en su orden, hasta `size`: primero hasta un quinto
+ * con retransmisión, luego hasta un tercio por equipos y luego individuales; si
+ * no hay bastantes, más por equipos.
  */
 export function pickSample(tournaments: ApiTournament[], ctx: RehearsalContext, size: number): ApiTournament[] {
 	const candidates = tournaments.filter((t) => readable(t, ctx))
@@ -292,21 +298,33 @@ export function pickSample(tournaments: ApiTournament[], ctx: RehearsalContext, 
 	return candidates.filter((t) => chosen.has(t.key))
 }
 
-/** Huella de un nombre con la sal de la instancia: compara sin guardar el nombre. */
-async function namePrint(name: string, salt: string): Promise<string> {
-	const hash = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(`${salt}\u0000${name}`))
+/** Huella con la sal de la instancia: deja comparar sin guardar el dato. */
+async function print(value: string, salt: string): Promise<string> {
+	const hash = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(`${salt}\u0000${value}`))
 	return [...new Uint8Array(hash).slice(0, 12)].map((b) => b.toString(16).padStart(2, '0')).join('')
 }
 
-/** Un jugador, con su nombre en huella. */
-export interface PlayerPrint extends TournamentPlayer {
+/** Un jugador, con el nombre y el FIDE ID en huella. */
+export interface PlayerPrint {
+	startRank: number
+	team: string | null
+	title: string | null
+	fed: string | null
+	rating: number | null
+	name: string
+	fideId: string | null
 	/** Lleva el año de los homónimos («…, Nombre 2011»). */
 	homonym: boolean
 }
 
 async function printPlayers(players: TournamentPlayer[], salt: string): Promise<PlayerPrint[]> {
 	return Promise.all(
-		players.map(async (p) => ({ ...p, name: await namePrint(p.name, salt), homonym: /\s\d{4}$/.test(p.name) }))
+		players.map(async (p) => ({
+			...p,
+			name: await print(p.name, salt),
+			fideId: p.fideId === null ? null : await print(String(p.fideId), salt),
+			homonym: /\s\d{4}$/.test(p.name)
+		}))
 	)
 }
 
@@ -319,7 +337,7 @@ function withoutPlayerNames(standings: StandingsPage, team: boolean): StandingsP
 }
 
 async function printRound(round: RoundPage, salt: string): Promise<RoundPage> {
-	const side = async (p: Pairing['white']) => ({ ...p, name: await namePrint(p.name, salt) })
+	const side = async (p: Pairing['white']) => ({ ...p, name: await print(p.name, salt) })
 	const pairings = await Promise.all(
 		round.pairings.map(async (p) => ({ board: p.board, white: await side(p.white), black: await side(p.black) }))
 	)
@@ -358,12 +376,20 @@ async function fetchOptional(url: string, init?: RequestInit): Promise<string | 
 // Lo que se lee de cada lado, una petición cada vez (salvo las páginas de más de
 // /players o /rounds, tras una pausa): sync.ts pone cada una en su paso y hace la pausa.
 
-/** La página del torneo: sus datos y su ranking inicial, aparte y en huella. */
+/**
+ * La página del torneo: sus datos y su ranking inicial, aparte y en huella. Null
+ * si es de menores por el nombre o el rótulo de su página (`start`, la fecha si
+ * la página no la da): como la ingesta (syncTournament), no se guarda nada suyo.
+ */
 export async function readTournamentPage(
 	key: string,
-	salt: string
-): Promise<{ tournament: Omit<TournamentPage, 'players'>; players: PlayerPrint[] }> {
+	salt: string,
+	start: string | null
+): Promise<{ tournament: Omit<TournamentPage, 'players'>; players: PlayerPrint[] } | null> {
 	const { players, ...tournament } = await parseTournamentPage(await fetchText(`${INFO64_URL}/${key}`))
+	const startDate = tournament.startDate ?? start
+	const label = ownLabel(tournament.related, key)
+	if (isMinorsTournament(tournament.name, startDate) || isMinorsTournament(label, startDate)) return null
 	return { tournament, players: await printPlayers(players, salt) }
 }
 
@@ -392,7 +418,18 @@ export async function readRoundPage(key: string, round: number, salt: string): P
 
 const pause = () => new Promise((resolve) => setTimeout(resolve, 1000))
 
-/** Jugadores o equipos y la clasificación, página a página: con API_PAGE_SIZE casi siempre cabe en una. */
+/**
+ * Páginas de /players, /teams o /rounds que se piden como mucho: con
+ * API_PAGE_SIZE casi siempre basta una. Si la API no hiciera caso de `page`,
+ * sin tope se pedirían hasta que venciera el paso.
+ */
+const MAX_PAGES = 20
+
+function pageLimit(page: number, what: string): void {
+	if (page > MAX_PAGES) throw new PageFormatError(`info64: ${what} de la API no acaba en ${MAX_PAGES} páginas`)
+}
+
+/** Jugadores o equipos y la clasificación, página a página. */
 export async function readApiParticipants(
 	key: string,
 	salt: string
@@ -402,13 +439,17 @@ export async function readApiParticipants(
 	const players: TournamentPlayer[] = []
 	const standings: StandingsPage = { round: null, rounds: null, tiebreaks: [], rows: [] }
 	for (let page = 1; ; page++) {
+		pageLimit(page, 'la lista de participantes')
 		if (page > 1) await pause()
 		const part = parse(await fetchText(apiParticipantsUrl(key, page), API_HEADERS))
 		players.push(...part.players)
 		standings.rows.push(...part.standings.rows)
 		if (standings.tiebreaks.length === 0) standings.tiebreaks = part.standings.tiebreaks
-		if (!part.next) return { players: await printPlayers(players, salt), standings: withoutPlayerNames(standings, team) }
+		if (!part.next) break
 	}
+	// Cada página viene ordenada por su cuenta.
+	standings.rows.sort((a, b) => a.pos - b.pos)
+	return { players: await printPlayers(players, salt), standings: withoutPlayerNames(standings, team) }
 }
 
 export async function readApiGames(key: string): Promise<GamesDigest> {
@@ -419,6 +460,7 @@ export async function readApiGames(key: string): Promise<GamesDigest> {
 export async function readApiPlayedRound(key: string): Promise<number | null> {
 	const rounds: { round: number; played: boolean }[] = []
 	for (let page = 1; ; page++) {
+		pageLimit(page, 'la lista de rondas')
 		if (page > 1) await pause()
 		const part = parseApiRounds(await fetchText(apiRoundsUrl(key, page), API_HEADERS))
 		rounds.push(...part.rounds)
@@ -460,7 +502,7 @@ export interface ApiSide {
 	round: RoundPage | null
 }
 
-const playerKey = (p: TournamentPlayer) => `${p.team ?? ''}#${p.startRank}`
+const playerKey = (p: PlayerPrint) => `${p.team ?? ''}#${p.startRank}`
 
 /**
  * Un torneo de la muestra: la página frente a la API, campo a campo. Suma a
@@ -470,6 +512,8 @@ export function compareSample(key: string, page: PageSide, api: ApiSide, muestra
 	const diffs = muestra.diferencias
 	const t = api.tournament
 	const at = (detail?: string | number) => (detail === undefined ? key : `${key}#${detail}`)
+	// En los de equipos, el tablero con su equipo.
+	const who = (p: PlayerPrint) => (p.team ? `${p.team}/${p.startRank}` : p.startRank)
 
 	const fields: [string, unknown, unknown][] = [
 		['torneo: nombre', page.tournament.name, t.name],
@@ -497,14 +541,14 @@ export function compareSample(key: string, page: PageSide, api: ApiSide, muestra
 		const q = fromApi.get(playerKey(p))
 		fromApi.delete(playerKey(p))
 		if (!q) {
-			addDiff(diffs, 'participantes: falta en la API', at(p.startRank))
+			addDiff(diffs, 'participantes: falta en la API', at(who(p)))
 			continue
 		}
 		for (const field of ['name', 'title', 'fed', 'rating', 'fideId'] as const) {
-			if (p[field] !== q[field]) addDiff(diffs, `participantes: ${field}`, at(p.startRank))
+			if (p[field] !== q[field]) addDiff(diffs, `participantes: ${field}`, at(who(p)))
 		}
 	}
-	for (const q of fromApi.values()) addDiff(diffs, 'participantes: sobra en la API', at(q.startRank))
+	for (const q of fromApi.values()) addDiff(diffs, 'participantes: sobra en la API', at(who(q)))
 
 	compareStandings(page.standings, api, at, muestra)
 

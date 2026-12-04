@@ -39,7 +39,7 @@ Este archivo lleva las reglas, dónde está cada cosa, los comandos y las trampa
 ## Estructura
 
 - `src/ingest/`: ingesta.
-  - `info64/parse.ts`: HTMLRewriter; `info64/api.ts`: la API de info64, sólo con los campos que se guardan. `lichess/api.ts`: API de retransmisiones; `lichess/sync.ts`: el Workflow de las oficiales con españoles. `fide/`: lista FIDE. `fca/`: el archivo de Cantabria; `sichess/`: la carga de SICHESS (ver «Fuentes de datos»).
+  - `info64/parse.ts`: HTMLRewriter; `info64/api.ts`: la API de info64, sólo con los campos que se usan. `lichess/api.ts`: API de retransmisiones; `lichess/sync.ts`: el Workflow de las oficiales con españoles. `fide/`: lista FIDE. `fca/`: el archivo de Cantabria; `sichess/`: la carga de SICHESS (ver «Fuentes de datos»).
   - `games.ts`: quita las partidas repetidas (`uniqueGames`), cruza nombres, enriquece el PGN y calcula las columnas derivadas.
   - `nombres.ts`: el nombre que se guarda, sin el año de los menores (`publicName`, ver «Menores») ni el de quien lo ha ocultado (`withoutHiddenYear`, ver «Ocultar el sexo o el año»). `federaciones.ts`: la columna Fed. (ver «Menores»).
   - `repo.ts`: escrituras con `json_each`; cada parámetro puede llevar hasta ~1 MB de JSON, porque D1 admite 100 parámetros por sentencia.

@@ -25,13 +25,21 @@ import {
 	type RehearsalContext
 } from '../../src/ingest/info64/ensayo'
 import { PageFormatError } from '../../src/ingest/info64/parse'
-import { Info64SyncWorkflow, type Info64SyncParams } from '../../src/ingest/info64/sync'
+import { Info64SyncWorkflow, rehearsalInstanceId, type Info64SyncParams } from '../../src/ingest/info64/sync'
 import { upsertTournament } from '../../src/ingest/repo'
 
 // La API de info64 (api.ts) y su ensayo (ensayo.ts), con datos inventados. Cada
 // jugador trae, como la API, campos que no se leen (fecha de nacimiento, sexo,
 // club, `info`, ID nacional): no pueden aparecer en lo que sale.
-const SECRETS = ['2011-05-05', 'Club Secreto', 'S16', '99999', 'secreto@ejemplo.org', 'Capitán Secreto', 'Árbitro Secreto']
+const SECRETS = [
+	'2011-05-05',
+	'Club Secreto',
+	'S16',
+	'ID-NACIONAL-SECRETO',
+	'secreto@ejemplo.org',
+	'Capitán Secreto',
+	'Árbitro Secreto'
+]
 const expectNoSecrets = (value: unknown) => {
 	const json = JSON.stringify(value)
 	for (const secret of SECRETS) expect(json).not.toContain(secret)
@@ -59,7 +67,7 @@ const apiPlayer = (p: P, board?: number) => ({
 	fideratid: p.fideId ? String(p.fideId) : '',
 	fideratk: 20,
 	natrat1: 0,
-	natrat1id: '99999',
+	natrat1id: 'ID-NACIONAL-SECRETO',
 	natrat1k: 40,
 	origin: 'Club Secreto',
 	info: 'S16',
@@ -90,8 +98,20 @@ describe('parseApiTournaments', () => {
 			]
 		},
 		groups: [
-			{ name: 'Grupo B', order: 2, slug: 'liga-inventada', tournament_type: 'orion', url: 'https://info64.org/team/liga-inventada' },
-			{ name: 'Grupo  A', order: 1, slug: 'open-inventado-2026', tournament_type: 'vega', url: 'https://info64.org/open-inventado-2026' }
+			{
+				name: 'Grupo B',
+				order: 2,
+				slug: 'liga-inventada',
+				tournament_type: 'orion',
+				url: 'https://info64.org/team/liga-inventada'
+			},
+			{
+				name: 'Grupo  A',
+				order: 1,
+				slug: 'open-inventado-2026',
+				tournament_type: 'vega',
+				url: 'https://info64.org/open-inventado-2026'
+			}
 		]
 	}
 
@@ -107,7 +127,10 @@ describe('parseApiTournaments', () => {
 				city: 'Ninguna Parte',
 				timeControl: '90 min + 30 s',
 				lastUpdate: '2026-12-03T20:23:31Z',
-				broadcasts: ['https://lichess.org/broadcast/open-inventado/abcdEFGH', 'https://lichess.org/broadcast/otro-inventado/IJKLmnop'],
+				broadcasts: [
+					'https://lichess.org/broadcast/open-inventado/abcdEFGH',
+					'https://lichess.org/broadcast/otro-inventado/IJKLmnop'
+				],
 				rounds: [
 					{ round: 1, date: '2026-11-28', startsAt: '2026-11-28 17:00' },
 					{ round: 2, date: '2026-11-29', startsAt: '2026-11-29 10:00' },
@@ -144,6 +167,7 @@ describe('apiStartsAt', () => {
 		expect(apiStartsAt('2026-12-05', '9:00')).toBe('2026-12-05 09:00')
 		expect(apiStartsAt('2026-12-05', '1000')).toBe('2026-12-05 10:00')
 		expect(apiStartsAt('2026-12-05', '16.30')).toBe('2026-12-05 16:30')
+		expect(apiStartsAt('2026-12-05', '16:30:00')).toBe('2026-12-05 16:30')
 	})
 
 	it('sin fecha o sin una hora que se entienda, null', () => {
@@ -156,7 +180,9 @@ describe('apiStartsAt', () => {
 
 describe('las URL de la API', () => {
 	it('individuales por vega y por equipos por orion', () => {
-		expect(apiParticipantsUrl('open-inventado')).toBe('https://info64.org/api/3/vega/open-inventado/players/?page_size=1000&page=1')
+		expect(apiParticipantsUrl('open-inventado')).toBe(
+			'https://info64.org/api/3/vega/open-inventado/players/?page_size=1000&page=1'
+		)
 		expect(apiParticipantsUrl('team/liga-inventada', 2)).toBe(
 			'https://info64.org/api/3/orion/liga-inventada/teams/?page_size=1000&page=2'
 		)
@@ -190,7 +216,8 @@ describe('parseApiPlayers', () => {
 	]
 
 	it('el ranking inicial y la clasificación, con lo que se guarda y nada más', () => {
-		const { next, players, standings } = parseApiPlayers(JSON.stringify({ count: 3, next: 'https://info64.org/...&page=2', results }))
+		const page = { count: 3, next: 'https://info64.org/...&page=2', results }
+		const { next, players, standings } = parseApiPlayers(JSON.stringify(page))
 		expect(next).toBe(true)
 		expect(players).toEqual([
 			// El ELO y el FIDE ID inverosímiles, vacíos, como en las páginas.
@@ -232,24 +259,38 @@ describe('parseApiTeams', () => {
 			finalranking: 1,
 			tiebreaks: [{ order: 1, name: 'GP', value: '5.5' }],
 			points_per_round: { '1': '2.0' },
-			players: [apiPlayer({ rank: 0, name: 'Irreal, Supuesto', rating: 1900 }, 1), apiPlayer({ rank: 0, name: 'Ficticia, Una' }, 2)]
+			players: [
+				apiPlayer({ rank: 0, name: 'Irreal, Supuesto', rating: 1900 }, 1),
+				apiPlayer({ rank: 0, name: 'Ficticia, Una' }, 2)
+			]
 		}
 		const { players, standings } = parseApiTeams(JSON.stringify({ count: 1, next: null, results: [team] }))
 		expect(players).toEqual([
 			{ startRank: 1, team: 'Club Inventado', title: null, name: 'Irreal, Supuesto', fed: null, rating: 1900, fideId: null },
 			{ startRank: 2, team: 'Club Inventado', title: null, name: 'Ficticia, Una', fed: null, rating: null, fideId: null }
 		])
-		expect(standings.rows).toEqual([{ pos: 1, startRank: 2, name: 'Club Inventado', points: 3, tiebreaks: [5.5], rating: 1800 }])
+		expect(standings.rows).toEqual([
+			{ pos: 1, startRank: 2, name: 'Club Inventado', points: 3, tiebreaks: [5.5], rating: 1800 }
+		])
 		expectNoSecrets({ players, standings })
 	})
 })
 
-const PGN = '[Event "Open Inventado"]\n[White "Inventado Pérez, Otro"]\n[Black "Ficticia, Una"]\n[Result "½-½"]\n\n1. e4 e5 ½-½\n'
+const PGN = [
+	'[Event "Open Inventado"]',
+	'[White "Inventado Pérez, Otro"]',
+	'[Black "Ficticia, Una"]',
+	'[Result "½-½"]',
+	'',
+	'1. e4 e5 ½-½',
+	''
+].join('\n')
 const base64 = (text: string) => btoa(String.fromCharCode(...new TextEncoder().encode(text)))
 
 describe('parseApiGames', () => {
 	it('el PGN, de base64 y en UTF-8', () => {
-		expect(parseApiGames(JSON.stringify({ slug: 'x', last_update: '2026-12-03T20:23:31Z', pgn_base64: base64(PGN) }))).toBe(PGN)
+		const games = { slug: 'x', last_update: '2026-12-03T20:23:31Z', pgn_base64: base64(PGN) }
+		expect(parseApiGames(JSON.stringify(games))).toBe(PGN)
 	})
 
 	it('sin partidas, null', () => {
@@ -274,7 +315,12 @@ describe('parseApiRound y lastPlayedRound', () => {
 	})
 
 	it('los emparejamientos, sin los descansos', () => {
-		const round = { number: 3, date: '2026-12-05', time: '1000', pairings: [pairing(1, 4, 7, '   '), pairing(2, 9, null, '+  ')] }
+		const round = {
+			number: 3,
+			date: '2026-12-05',
+			time: '1000',
+			pairings: [pairing(1, 4, 7, '   '), pairing(2, 9, null, '+  ')]
+		}
 		expect(parseApiRound(JSON.stringify(round))).toEqual({
 			round: 3,
 			startsAt: '2026-12-05 10:00',
@@ -398,6 +444,8 @@ describe('el ensayo: comparaciones', () => {
 		expect(sameBroadcast(BROADCAST, 'https://lichess.org/broadcast/x/ronda-1/qqqqQQQQ')).toBe(true)
 		expect(sameBroadcast(BROADCAST, 'https://lichess.org/broadcast/y/ronda-1/qqqqQQQQ')).toBe(false)
 		expect(sameBroadcast(BROADCAST, 'https://lichess.org/broadcast/x/zzzzZZZZ')).toBe(false)
+		// Los id de lichess distinguen mayúsculas.
+		expect(sameBroadcast(BROADCAST, 'https://lichess.org/broadcast/x/abcdefgh')).toBe(false)
 	})
 
 	it('los grupos, por qué difieren', () => {
@@ -462,32 +510,69 @@ describe('INFO64_SYNC con api: ensayo', () => {
 		{ rank: 2, pos: 1, name: 'Club Inventado B', rating: 1500, pts: '3', bh: '1', players: PLAYERS.slice(2) }
 	]
 	const BROADCAST = 'https://lichess.org/broadcast/open-inventado/abcdEFGH'
-	const GAMES = '[Event "Open Inventado A"]\n[Round "1.1"]\n[White "Irreal, Supuesto"]\n[Black "Inventado Pérez, Otro 2011"]\n[Result "1-0"]\n\n1. e4 e5 2. Nf3 Nc6 1-0\n'
+	const GAMES = [
+		'[Event "Open Inventado A"]',
+		'[Round "1.1"]',
+		'[White "Irreal, Supuesto"]',
+		'[Black "Inventado Pérez, Otro 2011"]',
+		'[Result "1-0"]',
+		'',
+		'1. e4 e5 2. Nf3 Nc6 1-0',
+		''
+	].join('\n')
 
+	// Las páginas, con la forma que esperan los parsers de parse.ts.
+	const td = (value: unknown, cls = '') => `<td${cls ? ` class="${cls}"` : ''}>${value ?? ''}</td>`
+	const th = (...headers: string[]) => `<thead><tr>${headers.map((h) => `<th>${h}</th>`).join('')}</tr></thead>`
 	const cells = (p: P, rank = p.rank) =>
-		`<td class="playerstartrank">${rank}</td><td class="playertitle">${p.title ?? ''}</td><td class="playername">${p.name}</td>` +
-		`<td class="playerfederation">${p.fed ?? ''}</td><td class="playerfiderat">${p.rating ?? ''}</td><td class="playerfideratid">${p.fideId ?? ''}</td>`
+		td(rank, 'playerstartrank') +
+		td(p.title, 'playertitle') +
+		td(p.name, 'playername') +
+		td(p.fed, 'playerfederation') +
+		td(p.rating, 'playerfiderat') +
+		td(p.fideId, 'playerfideratid')
 	const tournamentHtml = (name: string, players: P[], broadcast = '') =>
-		`<h1>${name}</h1><div id="dates">Ninguna Parte, from <span class="mommentdate">2026-11-28</span> to <span class="mommentdate">2026-12-06</span></div>` +
+		`<h1>${name}</h1><div id="dates">Ninguna Parte, from <span class="mommentdate">2026-11-28</span>` +
+		' to <span class="mommentdate">2026-12-06</span></div>' +
 		`<div class="rateofplay">90 min + 30 s</div><div id="extra-information">${broadcast}</div>` +
 		`<table id="initial-ranking-table"><tbody>${players.map((p) => `<tr>${cells(p)}</tr>`).join('')}</tbody></table>`
-	const standingsHtml = (key: string, round: number | null, rows: { pos: number; rank: number; name: string; pts: string; bh: string; rating?: number }[], team: boolean) =>
+	interface StandingHtml {
+		pos: number
+		rank: number
+		name: string
+		pts: string
+		bh: string
+		rating?: number
+	}
+	const standingsHtml = (key: string, round: number | null, rows: StandingHtml[], team: boolean) =>
 		`<ul id="tournament-options-menu"><li><a href="/${key}/1">1</a></li><li><a href="/${key}/2">2</a></li></ul>` +
-		`<div id="standings"><h2>${round ? `Standings after the round ${round}` : 'Standings'}</h2><table id="standings-table">` +
-		`<thead><tr><th>Pos.</th><th>Ran.</th><th>Name</th><th>Pts.</th><th>BH</th><th>${team ? 'Rating average' : 'FIDE'}</th></tr></thead><tbody>` +
+		`<div id="standings"><h2>${round ? `Standings after the round ${round}` : 'Standings'}</h2>` +
+		'<table id="standings-table">' +
+		th('Pos.', 'Ran.', 'Name', 'Pts.', 'BH', team ? 'Rating average' : 'FIDE') +
+		'<tbody>' +
 		rows
 			.map(
 				(r) =>
-					`<tr><td class="playerstartrank">${r.pos}</td><td class="playerstartrank">${r.rank}</td><td class="playername">${r.name}</td>` +
-					`<td class="playerstartrank">${r.pts}</td><td class="playertiebreak">${r.bh}</td><td>${r.rating ?? ''}</td></tr>`
+					'<tr>' +
+					td(r.pos, 'playerstartrank') +
+					td(r.rank, 'playerstartrank') +
+					td(r.name, 'playername') +
+					td(r.pts, 'playerstartrank') +
+					td(r.bh, 'playertiebreak') +
+					td(r.rating) +
+					'</tr>'
 			)
 			.join('') +
 		'</tbody></table></div>'
+	const pairingRow = (...cells: unknown[]) => `<tr>${cells.map((c) => td(c)).join('')}</tr>`
 	const roundHtml =
-		'<div id="round"><h2>Pairings of round 2 - <span class="mommentdate short">2026-12-05</span> - 17:00</h2></div><table id="pairing-table">' +
-		'<thead><tr><th>Brd.</th><th>White</th><th>Ran.</th><th>FIDE</th><th>Res.</th><th>Black</th><th>Ran.</th><th>FIDE</th></tr></thead><tbody>' +
-		'<tr><td>1</td><td>FM Irreal, Supuesto</td><td>1</td><td>2210</td><td></td><td>Ficticia, Una</td><td>3</td><td>1500</td></tr>' +
-		'<tr><td>2</td><td>Inventado Pérez, Otro 2011</td><td>2</td><td>1650</td><td>+</td><td></td><td></td><td></td></tr></tbody></table>'
+		'<div id="round"><h2>Pairings of round 2 - <span class="mommentdate short">2026-12-05</span> - 17:00</h2></div>' +
+		'<table id="pairing-table">' +
+		th('Brd.', 'White', 'Ran.', 'FIDE', 'Res.', 'Black', 'Ran.', 'FIDE') +
+		'<tbody>' +
+		pairingRow(1, 'FM Irreal, Supuesto', 1, 2210, '', 'Ficticia, Una', 3, 1500) +
+		pairingRow(2, 'Inventado Pérez, Otro 2011', 2, 1650, '+', '', '', '') +
+		'</tbody></table>'
 
 	const calendar = [
 		{ number: 1, date: '2026-11-28', time: '17:00' },
@@ -527,8 +612,10 @@ describe('INFO64_SYNC con api: ensayo', () => {
 	let sleeps: string[] = []
 	// Peticiones y pausas, en su orden, y lo que guarda cada paso.
 	let events: string[] = []
-	let outputs: string[] = []
+	let outputs: Record<string, string> = {}
 	let closed = new Set<string>()
+	// Las salidas ya guardadas, como al reanudar una instancia: esos pasos no se repiten.
+	let cache: Record<string, string> = {}
 
 	const reset = (playersJson?: (results: object[]) => object[]) => {
 		const players = PLAYERS.map((p, i) => ({ ...apiPlayer(p), ...apiStanding(STANDING[i]) }))
@@ -537,7 +624,9 @@ describe('INFO64_SYNC con api: ensayo', () => {
 				count: 4,
 				next: null,
 				results: [
-					listRow(A, 'Open Inventado A', { metadata: { url: null, livegames: BROADCAST, fideid: null, rateofplay: '90 min + 30 s', calendar } }),
+					listRow(A, 'Open Inventado A', {
+						metadata: { url: null, livegames: BROADCAST, fideid: null, rateofplay: '90 min + 30 s', calendar }
+					}),
 					listRow(T, 'Liga Inventada'),
 					listRow(C, 'Open Inventado C'),
 					listRow('campeonato-sub-10-inventado', 'Campeonato Sub 10 Inventado')
@@ -606,8 +695,9 @@ describe('INFO64_SYNC con api: ensayo', () => {
 		do: async (name: string, ...rest: unknown[]) => {
 			steps.push(name)
 			if (closed.has(name)) return false
+			if (name in cache) return JSON.parse(cache[name])
 			const output = JSON.stringify((await (rest.at(-1) as () => Promise<unknown>)()) ?? null)
-			outputs.push(output)
+			outputs[name] = output
 			return JSON.parse(output)
 		},
 		sleep: async (name: string, duration: unknown) => {
@@ -667,8 +757,9 @@ describe('INFO64_SYNC con api: ensayo', () => {
 		steps = []
 		sleeps = []
 		events = []
-		outputs = []
+		outputs = {}
 		closed = new Set()
+		cache = {}
 		vi.spyOn(globalThis, 'fetch').mockImplementation(async (input, init) => {
 			const request = new Request(input, init)
 			requests.push(request)
@@ -720,12 +811,44 @@ describe('INFO64_SYNC con api: ensayo', () => {
 		expectNoSecrets(report)
 	})
 
-	it('ni la salida ni lo que guarda cada paso llevan nombres de jugadores', async () => {
+	it('ni la salida ni lo que guarda cada paso llevan nombres ni FIDE ID de jugadores', async () => {
 		const report = await run()
-		const saved = [...outputs, JSON.stringify(report)].join('\n')
+		const saved = [...Object.values(outputs), JSON.stringify(report)].join('\n')
 		for (const p of PLAYERS) expect(saved).not.toContain(p.name)
 		for (const p of PLAYERS) expect(saved).not.toContain(p.name.split(',')[0])
+		// Los FIDE ID, en huella: nunca como número.
+		expect(saved).toContain('"fideId":"')
+		expect(saved).not.toMatch(/"fideId":\d/)
 		expectNoSecrets(saved)
+	})
+
+	it('cada paso tiene su nombre, y al reanudar la instancia sale lo mismo sin pedir nada', async () => {
+		const first = await run()
+		expect(new Set(steps).size).toBe(steps.length)
+		cache = { ...outputs }
+		requests = []
+		expect(await run()).toEqual(first)
+		expect(requests).toHaveLength(0)
+	})
+
+	it('los participantes de la API, página a página, con su pausa', async () => {
+		const players = JSON.parse(routes[`/api/3/vega/${A}/players/?page_size=1000&page=1`] as string).results
+		routes[`/api/3/vega/${A}/players/?page_size=1000&page=1`] = JSON.stringify({
+			count: 3,
+			next: `https://info64.org/api/3/vega/${A}/players/?page=2&page_size=1000`,
+			results: players.slice(1)
+		})
+		routes[`/api/3/vega/${A}/players/?page_size=1000&page=2`] = JSON.stringify({
+			count: 3,
+			next: null,
+			results: players.slice(0, 1)
+		})
+		vi.useRealTimers()
+		const started = Date.now()
+		const { muestra } = await run()
+		expect(Date.now() - started).toBeGreaterThanOrEqual(1000)
+		expect(requests.some((r) => r.url.endsWith('&page=2'))).toBe(true)
+		expect(muestra).toMatchObject({ leidos: 2, diferencias: {} })
 	})
 
 	it('pide como la ingesta: identificado, en JSON la API, y con una pausa tras cada petición', async () => {
@@ -752,9 +875,9 @@ describe('INFO64_SYNC con api: ensayo', () => {
 
 	it('un torneo que falla no para los demás, y tras el fallo también hay pausa', async () => {
 		routes[`/api/3/vega/${A}/games/`] = 500
-		const { muestra } = await run({ muestra: 3 })
-		expect(muestra.fallidos).toEqual([A, C])
-		expect(muestra.leidos).toBe(1)
+		const { muestra } = await run()
+		expect(muestra).toMatchObject({ fallidos: [A], leidos: 1, diferencias: {} })
+		expect(steps.indexOf(`ensayo página ${T}`)).toBeGreaterThan(steps.indexOf(`ensayo api partidas ${A}`))
 		expect(events.join(' ')).not.toContain('petición petición')
 	})
 
@@ -802,6 +925,8 @@ describe('INFO64_SYNC con api: ensayo', () => {
 		const { muestra } = await run()
 		expect(muestra).toMatchObject({ omitidos: [A], leidos: 1, fallidos: [] })
 		expect(requests.filter((r) => r.url.includes(A)).map((r) => new URL(r.url).pathname)).toEqual([`/${A}`])
+		// Ni sus participantes quedan en el paso.
+		expect(outputs[`ensayo página ${A}`]).toBe('null')
 	})
 
 	it('sin ver acabada la diaria no pide nada', async () => {
@@ -821,5 +946,14 @@ describe('INFO64_SYNC con api: ensayo', () => {
 		closed = new Set(['ensayo franja lista 0'])
 		expect((await run()).parada).toBe('franja')
 		expect(requests).toHaveLength(0)
+	})
+})
+
+describe('rehearsalInstanceId', () => {
+	it('un ensayo por noche: la de la madrugada en que pedirá', () => {
+		expect(rehearsalInstanceId(new Date('2026-12-04T10:00:00Z'))).toBe('info64-ensayo-2026-12-05')
+		expect(rehearsalInstanceId(new Date('2026-12-04T23:50:00Z'))).toBe('info64-ensayo-2026-12-05')
+		expect(rehearsalInstanceId(new Date('2026-12-05T00:10:00Z'))).toBe('info64-ensayo-2026-12-05')
+		expect(rehearsalInstanceId(new Date('2026-12-05T01:00:00Z'))).toBe('info64-ensayo-2026-12-05')
 	})
 })

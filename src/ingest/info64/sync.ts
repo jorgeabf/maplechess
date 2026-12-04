@@ -39,7 +39,7 @@ import {
 import { isListedMinors, isMinorsTournament } from '../menores'
 import { isListedCopy } from '../repetidos'
 import { sensitiveName } from '../sensibles'
-import { API_HEADERS, apiTournamentsUrl, INFO64_URL, parseApiTournaments, type ApiTournament } from './api'
+import { API_HEADERS, API_MAX_PAGES, apiTournamentsUrl, INFO64_URL, parseApiTournaments, type ApiTournament } from './api'
 import {
 	compareList,
 	compareSample,
@@ -227,11 +227,6 @@ export const PAIRINGS_DAYS = 8
  * recientes primero: así entran los nuevos y, noche a noche, los que faltaban.
  */
 export const UNCALENDARED_PER_NIGHT = 300
-/**
- * Tope de páginas de la lista: unas 31 de 500. Llegar a él sin acabarla (la API
- * da menos por página o se dispara su total) es un fallo, no una lista a medias.
- */
-const API_MAX_PAGES = 100
 /** El primer día de la carga inicial: lo anterior no se carga. */
 export const UNCALENDARED_FROM = '2014-01-01'
 /**
@@ -774,7 +769,8 @@ export class Info64SyncWorkflow extends WorkflowEntrypoint<Env, Info64SyncParams
 		const open = (at: string) => step.do(`ensayo franja ${at}`, async () => msUntilAfterDaily(new Date()) === 0)
 
 		let sample: ApiTournament[] = []
-		// Los ya vistos: uno que cambia durante el ensayo sube en la lista y saldría dos veces.
+		// Los ya vistos: si uno cambia durante el ensayo, sube a la cabeza y el último
+		// de cada página sale también en la siguiente (compareList).
 		const seen = new Set<string>()
 		try {
 			let offset = 0
@@ -785,6 +781,8 @@ export class Info64SyncWorkflow extends WorkflowEntrypoint<Env, Info64SyncParams
 					return report
 				}
 				const from = offset
+				// La D1, en el mismo paso: en otro, éste tendría que devolver la página entera
+				// (casi 1 MB, al borde del tope de un paso). Si falla, se repite la petición.
 				const result = await this.rehearsalRead(step, `lista ${from}`, async () => {
 					const list = parseApiTournaments(await fetchText(apiTournamentsUrl(from), API_HEADERS))
 					const keys = list.tournaments.map((t) => t.key)
@@ -861,8 +859,8 @@ export class Info64SyncWorkflow extends WorkflowEntrypoint<Env, Info64SyncParams
 
 	/**
 	 * Un torneo de la muestra, por las páginas y por la API, cada petición en su
-	 * paso. Null si es de menores por el nombre o el rótulo de su página: como la
-	 * ingesta (syncTournament), no se lee más.
+	 * paso. Null si es de menores por el nombre o el rótulo de su página
+	 * (readTournamentPage): como la ingesta (syncTournament), no se lee más.
 	 */
 	private async rehearseTournament(
 		step: WorkflowStep,
@@ -873,10 +871,8 @@ export class Info64SyncWorkflow extends WorkflowEntrypoint<Env, Info64SyncParams
 		const read = <T extends Rpc.Serializable<T>>(what: string, fn: () => Promise<T>) =>
 			this.rehearsalRead(step, `${what} ${t.key}`, fn)
 		const team = t.type === 'team'
-		const page = await read('página', () => readTournamentPage(t.key, salt))
-		const startDate = page.tournament.startDate ?? t.startDate
-		const label = ownLabel(page.tournament.related, t.key)
-		if (isMinorsTournament(page.tournament.name, startDate) || isMinorsTournament(label, startDate)) return null
+		const page = await read('página', () => readTournamentPage(t.key, salt, t.startDate))
+		if (!page) return null
 		const players = team ? await read('plantilla', () => readTeamListing(t.key, salt)) : page.players
 		const standings = await read('clasificación', () => readStandingsPage(t.key))
 		const games = await read('partidas', () => readGamesPage(t.key))
@@ -917,6 +913,15 @@ export class Info64SyncWorkflow extends WorkflowEntrypoint<Env, Info64SyncParams
 		await step.sleep(`pausa clasificación ${key}`, PAUSE)
 		return avisos
 	}
+}
+
+/**
+ * Instancia del ensayo de la API: una por noche, la de la madrugada en que pedirá
+ * (tras la diaria, msUntilAfterDaily), para que dos no pidan a la vez aunque se
+ * lancen en días distintos.
+ */
+export function rehearsalInstanceId(now: Date): string {
+	return `info64-ensayo-${isoDate(new Date(now.getTime() + msUntilAfterDaily(now)))}`
 }
 
 /** Instancia de la pasada diaria (schedule.ts): la de lichess la espera por este id. */
