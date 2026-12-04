@@ -26,6 +26,18 @@ const AGE =
 const FIDE_AGE = /(?:\s[-–]|\|)\s*[OG]0?[6-9]\s*$/i
 
 /**
+ * La edad en inglés, de 4 a 14 años: «Age 10», «Aged 8-10», «Ages 5-7» y «Age 12
+ * and under». «Ages» sólo con dos edades: «Ages 12» suelto no dice si es hasta
+ * esa edad, y «Agés» es un pueblo de Burgos. No los de esa edad en adelante
+ * («Age 14 and over»; «Ages 12+», con ENGLISH_AGE_UP) ni una sigla con un
+ * ordinal («AGE 10ª edición»).
+ */
+const ENGLISH_AGE =
+	/(?:^| )(?:aged? 0?(?:[4-9]|1[0-4])(?: (?:to )?0?(?:[4-9]|1[0-4]))?|ages 0?(?:[4-9]|1[0-4]) (?:to )?0?(?:[4-9]|1[0-4]))(?= |$)(?! (?:and )?(?:up|over|older|above)(?= |$))/
+/** Sobre el nombre tal cual: el «+» no llega a las palabras. */
+const ENGLISH_AGE_UP = /\bage[sd]?\s?\d+\s?\+/i
+
+/**
  * Los de niños: «Kids» y «para niños», también en gallego («para nenos», «para
  * rapaces»), catalán («per a nens», «per a infants») y euskera («Umeentzat»,
  * «Haurrentzat», «Txikientzat»: el «I Aiarako Txapelketa Umeentzat» se
@@ -38,10 +50,20 @@ const KIDS =
 
 /**
  * Las categorías hasta infantil (Sub 14), también en catalán y gallego, y
- * pegadas a un número («ALEVIN2»). Cadete no: es Sub 16, y en inglés
- * («World Cadets») va con la edad.
+ * pegadas a un número («ALEVIN2»). Cadete no: es Sub 16.
  */
 const CATEGORY = '(?:pre ?)?(?:benjamin(?:es)?|benjami|benxamin)|alevin(?:es)?|alevi|alebin|infantil(?:es|s)?'
+
+/**
+ * El Mundial Cadete de la FIDE («World Cadets»), que es de Sub 8 a Sub 12: en
+ * inglés, «cadet» no es el cadete de aquí, y en Estados Unidos, sin «World», es
+ * Sub 16. Sus retransmisiones suelen ir por categorías («| Open U10»), pero la
+ * de 2026 las juntaba («| Combined»). El que se juega con el juvenil («World
+ * Cadet & Youth Rapid and Blitz») llega a Sub 18: sus grupos de 15 a 18 años
+ * (YOUTH_GROUP, «| G18», «| O16») no entran.
+ */
+const WORLD_CADETS = /(?:^| )world cadets?(?= |$)/
+const YOUTH_GROUP = /(?:^| )(?:[ogu]|sub|under) ?1[5-8](?= |$)/
 
 /**
  * Los de un colegio o entre colegios (colegio, CEIP, IES, también con puntos,
@@ -73,14 +95,17 @@ const MINORS = new RegExp(
  * Los «por edades» con todas las categorías juntas o por letras («Previa A»,
  * «Final D»), que son sobre todo de niños: también los grupos de adultos por
  * letra, porque la letra cambia de un año a otro (decidido el 25-oct-2026,
- * medido en producción). No los que dicen Sub 16 o Sub 18, cadete, juvenil o
- * veteranos (+50, +65, V50, S65, Supra 50).
+ * medido en producción). También sin «por» («Circuito provincial edades …»,
+ * «BLITZ Edades CTL»), pero no dentro de una frase: «las Edades del Hombre»,
+ * «todas las edades», «categorías y edades», «sin distinción de edades»,
+ * «edades mixtas». No los que dicen Sub 16 o Sub 18, cadete, juvenil o
+ * veteranos (+50, 65+, V50, S65, Supra 50).
  */
-const BY_AGE = /(?:^| )por edades(?= |$)/
+const BY_AGE = /(?:^| )(?<!(?:las|todas|tres|y|distincion de) )edades(?= |$)(?! mixtas(?= |$))/
 const OLDER =
 	/(?:^| )(?:(?:sub|s|u) ?1[68]|cadetes?|juvenil(?:es)?|veteran[oa]s?|senior(?:s|es)?|mayores|supra ?\d*|[sv] ?(?:50|55|60|65|70|75))(?= |$)/
 /** Sobre el nombre tal cual: sin el signo, «2025 +50» serían dos números. */
-const PLUS_AGE = /\+\s?(?:50|55|60|65|70|75)(?!\d)/
+const PLUS_AGE = /\+\s?(?:50|55|60|65|70|75)(?!\d)|(?<!\d)(?:50|55|60|65|70|75)\s?\+/
 
 /**
  * Los años de nacimiento seguidos del nombre, enteros o con sus dos últimas
@@ -134,14 +159,17 @@ export function isMinorsTournament(name: string, date?: string | null): boolean 
 	return (
 		FIDE_AGE.test(name) ||
 		MINORS.test(text) ||
+		(ENGLISH_AGE.test(text) && !ENGLISH_AGE_UP.test(name)) ||
+		(WORLD_CADETS.test(text) && !YOUTH_GROUP.test(text)) ||
 		(BY_AGE.test(text) && !OLDER.test(text) && !PLUS_AGE.test(name)) ||
 		yearRuns(name).some((run) => isBirthYearGroup(run, year))
 	)
 }
 
 /**
- * Los que no lo dicen en el nombre, sólo en su dirección en la fuente
- * (decidido el 28-oct-2026, medido en producción), por `source` y `source_key`
+ * Los que no lo dicen en el nombre, sólo en su dirección en la fuente, o lo
+ * dicen con una errata («Intantil») (decidido el 28-oct-2026, medido en
+ * producción), por `source` y `source_key`
  * de tournaments; en lichess, el id de la retransmisión. La regla no puede
  * mirar el slug de info64: los organizadores lo reutilizan, y el Torneo
  * Absoluto del Albariño lleva el de uno infantil.
@@ -157,7 +185,10 @@ const LISTED = new Set([
 	// Jocs «La Vila-Gasparot» (Villajoyosa, 2024): juegos escolares.
 	'info64:jocs-escolars-la-vila',
 	// II Torneo de Carnavales Sub 18 II Circuito Inter[escolar] (Alcalá, 2019).
-	'info64:ii-torneo-de-reyes-sub-18-circuito-interescolar'
+	'info64:ii-torneo-de-reyes-sub-18-circuito-interescolar',
+	// XV Fiesta del Ajedrez Dos Hermanas (2023): «Intantil y Cadete», con la
+	// errata también en el slug.
+	'info64:xv-fiesta-del-ajedrez-dos-hermanas-intantil-y-cadete'
 ])
 
 /** ¿Está en la lista de los de menores que no lo dicen en el nombre? */
