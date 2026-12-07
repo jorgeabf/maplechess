@@ -9,6 +9,7 @@
 import { plausibleFideId, plausibleRating } from '../../lib/chess/rating'
 import { validDate } from '../../lib/dates'
 import type { RelatedTournament } from '../../lib/db/tournaments'
+import { fetchText, HttpError } from '../http'
 import {
 	clean,
 	findLichessBroadcasts,
@@ -44,7 +45,7 @@ const API_PAGE = 500
  */
 export const API_PAGE_SIZE = 1000
 
-/** Un torneo de la lista de la API (/api/3/tournaments o /api/3/search). */
+/** Un torneo de la lista de la API (/api/3/tournaments o /api/3/search) o de su detalle. */
 export interface ApiTournament {
 	/** Como en el calendario: "slug" o "team/slug". */
 	key: string
@@ -54,12 +55,14 @@ export interface ApiTournament {
 	endDate: string | null
 	city: string | null
 	timeControl: string | null
-	/** Cuándo cambió por última vez, cualquier cosa (UTC, ISO 8601); null si no lo da. */
+	/** Cuándo cambió por última vez, cualquier cosa (ISO 8601: la lista, en UTC); null si no lo da. */
 	lastUpdate: string | null
 	/** Retransmisiones de lichess de `metadata`: la de las partidas en vivo y la URL adicional. */
 	broadcasts: string[]
 	/** Rondas del calendario, en orden. */
 	rounds: ApiRound[]
+	/** Rondas del torneo: `numberofrounds` o, si no viene, la última del calendario; null sin ninguno. */
+	roundCount: number | null
 	/** Los torneos del grupo, el propio incluido, en el orden del organizador; vacío sin grupo. */
 	related: RelatedTournament[]
 }
@@ -154,42 +157,79 @@ function groups(value: unknown): RelatedTournament[] {
 }
 
 /**
- * Una página de la lista de torneos (/tournaments, /search): el total, cuántas
- * filas trae (la siguiente empieza donde acaba ésta) y sus torneos. Una fila sin
- * slug válido se salta; una respuesta sin la forma de la API es un PageFormatError.
+ * Un torneo de la lista o del detalle; null sin un slug válido. `team`, si se sabe
+ * por la ruta (el detalle va por vega u orion); si no, por `team_tournament`.
  */
-export function parseApiTournaments(json: string): { count: number; rows: number; tournaments: ApiTournament[] } {
+function apiTournament(row: Row, team = row.team_tournament === true): ApiTournament | null {
+	const slug = row.slug
+	if (typeof slug !== 'string' || !SLUG.test(slug)) return null
+	const metadata = (row.metadata && typeof row.metadata === 'object' ? row.metadata : {}) as Row
+	const rounds = calendar(metadata.calendar)
+	return {
+		key: team ? `team/${slug}` : slug,
+		type: team ? 'team' : 'individual',
+		name: text(row.name) || slug,
+		startDate: validDate(typeof row.startdate === 'string' ? row.startdate : null),
+		endDate: validDate(typeof row.enddate === 'string' ? row.enddate : null),
+		city: textOrNull(row.city),
+		// La lista ya sólo lo trae en metadata (vacío en casi todos los de equipos);
+		// el detalle, según su esquema, también arriba.
+		timeControl: textOrNull(row.rateofplay) ?? textOrNull(metadata.rateofplay),
+		lastUpdate: typeof row.last_update === 'string' ? row.last_update : null,
+		broadcasts: findLichessBroadcasts(`${text(metadata.livegames)} ${text(metadata.url)}`),
+		rounds,
+		roundCount: toInt(row.numberofrounds) ?? rounds.at(-1)?.round ?? null,
+		related: groups(row.groups)
+	}
+}
+
+/**
+ * Una página de la lista de torneos (/tournaments, /search): el total, cuántas
+ * filas trae (en /tournaments, la siguiente empieza donde acaba ésta), si hay
+ * otra (`next`, en /search) y sus torneos. Una fila sin slug válido se salta;
+ * una respuesta sin la forma de la API es un PageFormatError.
+ */
+export function parseApiTournaments(json: string): {
+	count: number
+	rows: number
+	next: boolean
+	tournaments: ApiTournament[]
+} {
 	const body = parseJson(json, 'la lista')
 	if (!Number.isInteger(body.count)) throw new PageFormatError('info64: la lista de la API no trae count')
 	const rows = results(body, 'la lista')
-	const tournaments = rows.flatMap((row): ApiTournament[] => {
-		const slug = row.slug
-		if (typeof slug !== 'string' || !SLUG.test(slug)) return []
-		const team = row.team_tournament === true
-		const metadata = (row.metadata && typeof row.metadata === 'object' ? row.metadata : {}) as Row
-		return [
-			{
-				key: team ? `team/${slug}` : slug,
-				type: team ? 'team' : 'individual',
-				name: text(row.name) || slug,
-				startDate: validDate(typeof row.startdate === 'string' ? row.startdate : null),
-				endDate: validDate(typeof row.enddate === 'string' ? row.enddate : null),
-				city: textOrNull(row.city),
-				// Arriba o en metadata: cada lista lo da en un sitio, y a veces sólo en uno.
-				timeControl: textOrNull(row.rateofplay) ?? textOrNull(metadata.rateofplay),
-				lastUpdate: typeof row.last_update === 'string' ? row.last_update : null,
-				broadcasts: findLichessBroadcasts(`${text(metadata.livegames)} ${text(metadata.url)}`),
-				rounds: calendar(metadata.calendar),
-				related: groups(row.groups)
-			}
-		]
-	})
-	return { count: body.count as number, rows: rows.length, tournaments }
+	const tournaments = rows.flatMap((row) => apiTournament(row) ?? [])
+	return { count: body.count as number, rows: rows.length, next: Boolean(body.next), tournaments }
+}
+
+/**
+ * El detalle de un torneo (/vega/{slug}/, /orion/{slug}/), con la forma de una
+ * fila de la lista. Lo que no traiga queda vacío, y upsertTournament conserva lo
+ * guardado. Un PageFormatError si no es el torneo pedido.
+ */
+export function parseApiTournament(json: string, key: string): ApiTournament {
+	const team = key.startsWith('team/')
+	const tournament = apiTournament(parseJson(json, 'el torneo'), team)
+	if (tournament?.key !== key) throw new PageFormatError(`info64: el detalle de la API no es el de ${key}`)
+	return tournament
 }
 
 /** Una página de la lista de torneos, ordenada por last_update, de la más reciente a la más antigua. */
 export function apiTournamentsUrl(offset: number): string {
 	return `${API_URL}/tournaments?limit=${API_PAGE}&offset=${offset}`
+}
+
+/**
+ * Una página de los torneos cambiados en `since` o después (ISO 8601), de 10 en
+ * 10 y en el orden de la lista.
+ */
+export function apiSearchUrl(since: string, page: number): string {
+	return `${API_URL}/search?last_update=${encodeURIComponent(since)}&page=${page}`
+}
+
+/** El detalle de un torneo. */
+export function apiTournamentUrl(key: string): string {
+	return `${API_URL}/${apiBase(key)}/`
 }
 
 /** «vega/slug» o «orion/slug»: individuales y por equipos van por rutas distintas. */
@@ -208,21 +248,19 @@ export function apiGamesUrl(key: string): string {
 	return `${API_URL}/${apiBase(key)}/games/`
 }
 
-/** Una ronda, con sus emparejamientos. */
+/**
+ * Una ronda, con sus emparejamientos y resultados. (La lista /rounds/ sólo da el
+ * número, la fecha y la hora de cada una: comprobado el 7-dic-2026.)
+ */
 export function apiRoundUrl(key: string, round: number): string {
 	return `${API_URL}/${apiBase(key)}/rounds/${round}/`
-}
-
-/** Las rondas, con sus emparejamientos y resultados, de 10 en 10. */
-export function apiRoundsUrl(key: string, page = 1): string {
-	return `${API_URL}/${apiBase(key)}/rounds/?page=${page}`
 }
 
 /** Jugadores y clasificación de una página de /players o /teams. `next`, si hay otra página. */
 export interface ApiParticipants {
 	next: boolean
 	players: TournamentPlayer[]
-	/** Sin `round` ni `rounds`: la API no dice tras qué ronda va (ver lastPlayedRound). */
+	/** Sin `round` ni `rounds`: la API no dice tras qué ronda va (ver roundsToCheck). */
 	standings: StandingsPage
 }
 
@@ -349,51 +387,108 @@ function pairedPlayer(value: unknown): PairedPlayer | null {
 	return startRank && name ? { startRank, name, rating: plausibleRating(toInt(row.fiderat)) } : null
 }
 
+/** Una ronda de la API: la de la página y si ya tiene algún resultado. */
+export interface ApiRoundPage extends RoundPage {
+	/**
+	 * Algún resultado en una partida entre dos jugadores. Un descanso trae el
+	 * suyo antes de jugarse, y sin resultado van tres espacios.
+	 */
+	played: boolean
+}
+
 /**
  * /rounds/{n}: los emparejamientos de una ronda (ninguno si aún no está
  * emparejada). Los descansos y los jugadores sin emparejar no tienen negras y
  * no cuentan, como en la página.
  */
-export function parseApiRound(json: string): RoundPage {
+export function parseApiRound(json: string): ApiRoundPage {
 	const body = parseJson(json, 'la ronda')
 	const round = toInt(body.number)
 	if (!round || !Array.isArray(body.pairings)) {
 		throw new PageFormatError('info64: la ronda de la API no trae number y pairings')
 	}
+	let played = false
 	const pairings = (body.pairings as Row[]).flatMap((p): Pairing[] => {
 		const board = toInt(p?.board)
 		const white = pairedPlayer(p?.white)
 		const black = pairedPlayer(p?.black)
+		if (black && typeof p.result === 'string' && p.result.trim() !== '') played = true
 		return board && white && black ? [{ board, white, black }] : []
 	})
-	return { round, startsAt: apiStartsAt(body.date, body.time), pairings }
+	return { round, startsAt: apiStartsAt(body.date, body.time), pairings, played }
 }
 
 /**
- * Una página de /rounds: cada ronda y si tiene algún resultado en una partida
- * con dos jugadores (un descanso trae el suyo antes de jugarse). `next`, si hay
- * otra página.
+ * Las rondas que se miran, en orden, para saber tras cuál va la clasificación
+ * (fetchPlayedRound): hacia atrás desde la última con fecha de hoy o anterior y,
+ * si ninguna tiene fecha, desde la última. Ninguna si aún no ha empezado. La API
+ * no lo dice, y `points_per_round` no sirve: suma por adelantado los descansos
+ * pedidos (el 4-dic-2026 daba 9 y 8 donde la página decía 7). La regla acertó en
+ * 12 torneos de 12 el 7-dic-2026, con 1,8 peticiones de media.
  */
-export function parseApiRounds(json: string): { next: boolean; rounds: { round: number; played: boolean }[] } {
-	const body = parseJson(json, 'la lista de rondas')
-	const rounds = results(body, 'la lista de rondas').flatMap((r) => {
-		const round = toInt(r.number)
-		if (!round) return []
-		const pairings = Array.isArray(r.pairings) ? (r.pairings as Row[]) : []
-		const played = pairings.some(
-			(p) => pairedPlayer(p?.black) !== null && typeof p.result === 'string' && p.result.trim() !== ''
-		)
-		return [{ round, played }]
-	})
-	return { next: Boolean(body.next), rounds }
+export function roundsToCheck(t: Pick<ApiTournament, 'rounds' | 'roundCount'>, today: string): number[] {
+	const dated = t.rounds.filter((r) => r.date !== null)
+	const last =
+		dated.length > 0
+			? Math.max(0, ...dated.filter((r) => (r.date as string) <= today).map((r) => r.round))
+			: (t.roundCount ?? 0)
+	return Array.from({ length: last }, (_, i) => last - i)
+}
+
+/** Pausa entre dos peticiones de un mismo paso: info64 pide como mucho una por segundo. */
+export const pause = () => new Promise((resolve) => setTimeout(resolve, 1000))
+
+/**
+ * Páginas de /players o /teams que se piden como mucho: con API_PAGE_SIZE casi
+ * siempre basta una. Si la API no hiciera caso de `page`, sin tope se pedirían
+ * hasta que venciera el paso.
+ */
+const MAX_PAGES = 20
+
+/** Jugadores o equipos y la clasificación, página a página, con una pausa entre dos. */
+export async function fetchApiParticipants(
+	key: string
+): Promise<{ players: TournamentPlayer[]; standings: StandingsPage }> {
+	const parse = key.startsWith('team/') ? parseApiTeams : parseApiPlayers
+	const players: TournamentPlayer[] = []
+	const standings: StandingsPage = { round: null, rounds: null, tiebreaks: [], rows: [] }
+	for (let page = 1; ; page++) {
+		if (page > MAX_PAGES) {
+			throw new PageFormatError(`info64: la lista de participantes de la API no acaba en ${MAX_PAGES} páginas`)
+		}
+		if (page > 1) await pause()
+		const part = parse(await fetchText(apiParticipantsUrl(key, page), API_HEADERS))
+		players.push(...part.players)
+		standings.rows.push(...part.standings.rows)
+		if (standings.tiebreaks.length === 0) standings.tiebreaks = part.standings.tiebreaks
+		if (!part.next) break
+	}
+	// Cada página viene ordenada por su cuenta.
+	standings.rows.sort((a, b) => a.pos - b.pos)
+	return { players, standings }
 }
 
 /**
- * Tras qué ronda va la clasificación: la última con algún resultado. La API no
- * lo dice, y `points_per_round` no sirve: suma por adelantado los descansos
- * pedidos (el 4-dic-2026 daba 9 y 8 donde la página decía 7). Null sin ninguna.
+ * La primera de `rounds` (roundsToCheck) con algún resultado, una petición cada
+ * vez y con una pausa entre dos; null si ninguna. Una ronda que la API no tiene
+ * (404) cuenta como no jugada.
  */
-export function lastPlayedRound(rounds: { round: number; played: boolean }[]): number | null {
-	const played = rounds.filter((r) => r.played).map((r) => r.round)
-	return played.length > 0 ? Math.max(...played) : null
+export async function fetchPlayedRound(key: string, rounds: number[]): Promise<number | null> {
+	for (const [i, round] of rounds.entries()) {
+		if (i > 0) await pause()
+		try {
+			if (parseApiRound(await fetchText(apiRoundUrl(key, round), API_HEADERS)).played) return round
+		} catch (error) {
+			if (!(error instanceof HttpError && error.status === 404)) throw error
+		}
+	}
+	return null
+}
+
+/**
+ * El detalle de un torneo, para leerlo como uno de la lista: con keys, o uno que
+ * juega pronto y aún no está guardado.
+ */
+export async function fetchApiTournament(key: string): Promise<ApiTournament> {
+	return parseApiTournament(await fetchText(apiTournamentUrl(key), API_HEADERS), key)
 }

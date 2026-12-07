@@ -3,11 +3,12 @@ import { msUntilAfterDaily, msUntilInfo64Hours } from '../../src/ingest/info64/s
 import { CRON_FIDE_MONTHLY, CRON_INFO64_DAILY, CRON_LICHESS_DAILY, runScheduled } from '../../src/ingest/schedule'
 import wranglerConfig from '../../wrangler.jsonc?raw'
 
-/** Ids de las instancias de INFO64_SYNC que lanza el cron a esa hora UTC. */
-async function info64Instances(cron: string, utc: string): Promise<string[]> {
+/** Ids de las instancias de INFO64_SYNC que lanza el cron a esa hora UTC, y sus parámetros. */
+async function info64Instances(cron: string, utc: string, params: unknown[] = []): Promise<string[]> {
 	const ids: string[] = []
-	const create = async ({ id }: { id: string }) => {
-		ids.push(id)
+	const create = async (instance: { id: string; params: unknown }) => {
+		ids.push(instance.id)
+		params.push(instance.params)
 	}
 	const env = { INFO64_SYNC: { create } } as unknown as Env
 	const controller = { cron, scheduledTime: Date.parse(utc), noRetry() {} } as ScheduledController
@@ -18,8 +19,10 @@ async function info64Instances(cron: string, utc: string): Promise<string[]> {
 const MINUTE = 60_000
 
 describe('runScheduled', () => {
-	it('lanza la diaria de info64 a las 00:00 UTC, con la fecha de ese día', async () => {
-		expect(await info64Instances(CRON_INFO64_DAILY, '2026-10-26T00:00:00Z')).toEqual(['info64-diario-2026-10-26'])
+	it('lanza la diaria de info64 a las 00:00 UTC, con la fecha de ese día, por la API', async () => {
+		const params: unknown[] = []
+		expect(await info64Instances(CRON_INFO64_DAILY, '2026-10-26T00:00:00Z', params)).toEqual(['info64-diario-2026-10-26'])
+		expect(params).toEqual([{ from: '', to: '', diaria: true }])
 	})
 
 	it('usa las mismas expresiones que wrangler.jsonc', () => {

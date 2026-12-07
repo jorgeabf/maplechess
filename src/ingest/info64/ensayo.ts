@@ -11,26 +11,22 @@ import { eventHeaders, parseGames } from '../../lib/chess/pgn'
 import type { RelatedTournament } from '../../lib/db/tournaments'
 import { fetchText, HttpError } from '../http'
 import { parseBroadcastUrl } from '../lichess/api'
-import { isListedMinors, isMinorsTournament } from '../menores'
-import { isListedCopy } from '../repetidos'
+import { isMinorsTournament } from '../menores'
 import {
 	API_HEADERS,
 	apiGamesUrl,
-	apiParticipantsUrl,
-	apiRoundsUrl,
 	apiRoundUrl,
+	fetchApiParticipants,
+	fetchPlayedRound,
 	INFO64_URL,
-	lastPlayedRound,
 	parseApiGames,
-	parseApiPlayers,
 	parseApiRound,
-	parseApiRounds,
-	parseApiTeams,
+	roundsToCheck,
 	type ApiTournament
 } from './api'
+import { readableTournament, type DailyContext } from './diaria'
 import {
 	ownLabel,
-	PageFormatError,
 	parseGamesPage,
 	parseRoundPage,
 	parseStandingsPage,
@@ -130,25 +126,11 @@ export function mergeDiffs(into: Diffs, from: Diffs): void {
 	}
 }
 
-/** Lo que decide qué torneos leería la ingesta. */
-export interface RehearsalContext {
-	/** Los excluidos (torneos_sensibles) y los ya descartados por su página (sin_calendario). */
-	excluded: Set<string>
-	today: string
-	/** El primer día de la carga inicial (UNCALENDARED_FROM). */
-	from: string
-}
+/** Lo que decide qué torneos leería la ingesta: lo mismo que en la diaria. */
+export type RehearsalContext = DailyContext
 
-/**
- * Uno que la ingesta leería: empezado desde la carga inicial, ni excluido ni de
- * las listas a mano, ni de menores por su nombre o por el rótulo de su pestaña.
- */
-function readable(t: ApiTournament, { excluded, today, from }: RehearsalContext): boolean {
-	const start = t.startDate
-	if (!start || start < from || start > today) return false
-	if (excluded.has(t.key) || isListedMinors(SOURCE, t.key) || isListedCopy(t.key)) return false
-	return !isMinorsTournament(t.name, start) && !isMinorsTournament(ownLabel(t.related, t.key), start)
-}
+/** Uno que la ingesta leería (readableTournament, de la diaria). */
+const readable = readableTournament
 
 /** Lo que se compara de un torneo guardado de info64. */
 export interface StoredTournament {
@@ -416,56 +398,30 @@ export async function readRoundPage(key: string, round: number, salt: string): P
 	return page && printRound(page, salt)
 }
 
-const pause = () => new Promise((resolve) => setTimeout(resolve, 1000))
-
-/**
- * Páginas de /players, /teams o /rounds que se piden como mucho: con
- * API_PAGE_SIZE casi siempre basta una. Si la API no hiciera caso de `page`,
- * sin tope se pedirían hasta que venciera el paso.
- */
-const MAX_PAGES = 20
-
-function pageLimit(page: number, what: string): void {
-	if (page > MAX_PAGES) throw new PageFormatError(`info64: ${what} de la API no acaba en ${MAX_PAGES} páginas`)
-}
-
-/** Jugadores o equipos y la clasificación, página a página. */
+/** Jugadores o equipos y la clasificación, en huella. */
 export async function readApiParticipants(
 	key: string,
 	salt: string
 ): Promise<{ players: PlayerPrint[]; standings: StandingsPage }> {
-	const team = key.startsWith('team/')
-	const parse = team ? parseApiTeams : parseApiPlayers
-	const players: TournamentPlayer[] = []
-	const standings: StandingsPage = { round: null, rounds: null, tiebreaks: [], rows: [] }
-	for (let page = 1; ; page++) {
-		pageLimit(page, 'la lista de participantes')
-		if (page > 1) await pause()
-		const part = parse(await fetchText(apiParticipantsUrl(key, page), API_HEADERS))
-		players.push(...part.players)
-		standings.rows.push(...part.standings.rows)
-		if (standings.tiebreaks.length === 0) standings.tiebreaks = part.standings.tiebreaks
-		if (!part.next) break
-	}
-	// Cada página viene ordenada por su cuenta.
-	standings.rows.sort((a, b) => a.pos - b.pos)
-	return { players: await printPlayers(players, salt), standings: withoutPlayerNames(standings, team) }
+	const { players, standings } = await fetchApiParticipants(key)
+	return { players: await printPlayers(players, salt), standings: withoutPlayerNames(standings, key.startsWith('team/')) }
 }
 
 export async function readApiGames(key: string): Promise<GamesDigest> {
 	return gamesDigest(parseApiGames(await fetchText(apiGamesUrl(key), API_HEADERS)))
 }
 
-/** Tras qué ronda va la clasificación según las rondas de la API, página a página. */
-export async function readApiPlayedRound(key: string): Promise<number | null> {
-	const rounds: { round: number; played: boolean }[] = []
-	for (let page = 1; ; page++) {
-		pageLimit(page, 'la lista de rondas')
-		if (page > 1) await pause()
-		const part = parseApiRounds(await fetchText(apiRoundsUrl(key, page), API_HEADERS))
-		rounds.push(...part.rounds)
-		if (!part.next) return lastPlayedRound(rounds)
-	}
+/**
+ * Tras qué ronda va la clasificación según la API, como en la ingesta: sin
+ * puntos, ninguna y sin pedir nada; si no, con roundsToCheck.
+ */
+export async function readApiPlayedRound(
+	t: ApiTournament,
+	standings: StandingsPage,
+	today: string
+): Promise<number | null> {
+	if (!standings.rows.some((r) => r.points > 0)) return null
+	return fetchPlayedRound(t.key, roundsToCheck(t, today))
 }
 
 /** Una ronda de la API; null sin ella. */
@@ -599,7 +555,7 @@ function compareStandings(
 		muestra.rondasComparadas++
 		if (page.round !== api.played) addDiff(diffs, 'clasificación: ronda', at(`${page.round}/${api.played}`))
 	}
-	if (page.rounds !== null && page.rounds !== api.tournament.rounds.length) {
+	if (page.rounds !== null && page.rounds !== api.tournament.roundCount) {
 		addDiff(diffs, 'clasificación: rondas del torneo', at())
 	}
 }

@@ -61,6 +61,7 @@ import {
 	fetchTourPlayers,
 	gamesOfTournament,
 	gamesWithPlayers,
+	LICHESS_PAUSE,
 	LICHESS_STEP,
 	parseBroadcastUrl,
 	pgnFideIds,
@@ -88,15 +89,6 @@ export interface LichessSyncParams {
 	/** Vuelve a leer las retransmisiones ya decididas. */
 	force?: boolean
 }
-
-/**
- * Pausa tras cada petición. Desde Workers, a una cada uno o dos segundos,
- * lichess respondía 429 tras unas quince seguidas (carga inicial del
- * 19-oct-2026). Con esta pausa sólo lo sigue dando el endpoint del torneo
- * (uno cada tres minutos): sus datos se piden por una de sus rondas
- * (fetchTourDetail).
- */
-const LICHESS_PAUSE = '6 seconds'
 
 /**
  * Trozo de trabajo con una única petición a lichess. En el Workflow es un

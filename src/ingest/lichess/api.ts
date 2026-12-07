@@ -24,6 +24,15 @@ export const LICHESS_STEP: WorkflowStepConfig = {
 	timeout: '5 minutes'
 }
 
+/**
+ * Pausa tras cada petición. Desde Workers, a una cada uno o dos segundos,
+ * lichess respondía 429 tras unas quince seguidas (carga inicial del
+ * 19-oct-2026). Con esta pausa sólo lo sigue dando el endpoint del torneo
+ * (uno cada tres minutos): sus datos se piden por una de sus rondas
+ * (fetchTourDetail).
+ */
+export const LICHESS_PAUSE = '6 seconds'
+
 /** Identificador de torneo o de ronda: 8 caracteres alfanuméricos. */
 const ID = /^[A-Za-z0-9]{8}$/
 

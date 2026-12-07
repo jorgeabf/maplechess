@@ -31,9 +31,10 @@ const DATABASE = 'ajedrez'
 const CRON_WINDOW_MIN = 30
 /**
  * Los crons que duran más. La diaria de info64 (CRON_INFO64_DAILY en
- * src/ingest/schedule.ts) puede pasar de una hora con los torneos sin calendario
- * (UNCALENDARED_PER_NIGHT). Si cambia su expresión en wrangler.jsonc, hay que
- * cambiarla aquí: el despliegue se niega mientras no la encuentre.
+ * src/ingest/schedule.ts) se alarga la noche de la lista entera (WEEKLY_DAY en
+ * src/ingest/info64/diaria.ts) y cuando retiene varias noches de cambiados. Si
+ * cambia su expresión en wrangler.jsonc, hay que cambiarla aquí: el despliegue se
+ * niega mientras no la encuentre.
  */
 const LONG_CRON_WINDOWS = { '0 0 * * *': 90 }
 

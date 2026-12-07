@@ -1,5 +1,6 @@
 import { env, type WorkflowEvent, type WorkflowStep } from 'cloudflare:workers'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { apiRow, gamesJson, mockInfo64, playersJson } from './info64-falsa'
 import { buildGameRows } from '../../src/ingest/games'
 import type { TournamentPlayer } from '../../src/ingest/info64/parse'
 import { Info64SyncWorkflow, type Info64SyncParams } from '../../src/ingest/info64/sync'
@@ -112,22 +113,11 @@ describe('nombres de los menores en la ingesta', () => {
 	})
 
 	it('la pasada de info64 cruza las partidas con el ranking de la fuente, no con lo guardado', async () => {
-		// Las páginas de info64, con lo justo para sus parsers.
-		const cell = (cls: string, text: string | number) => `<td class="${cls}">${text}</td>`
-		const ranking = players
-			.map(
-				(p) =>
-					`<tr>${cell('playerstartrank', p.startRank)}${cell('playertitle', '')}${cell('playername', p.name)}` +
-					`${cell('playerfederation', 'ESP')}${cell('playerfiderat', p.rating!)}${cell('playerfideratid', p.fideId!)}</tr>`
-			)
-			.join('')
-		const pages: Record<string, string> = {
-			'https://info64.org/torneo-inventado': `<h1>Torneo inventado</h1><table id="initial-ranking-table"><tbody>${ranking}</tbody></table>`,
-			'https://info64.org/torneo-inventado/games': `<textarea id="pgnText">${pgn}</textarea>`
-		}
-		vi.spyOn(globalThis, 'fetch').mockImplementation(async (input) => {
-			const page = pages[String(input instanceof Request ? input.url : input)]
-			return page ? new Response(page) : new Response('no encontrado', { status: 404 })
+		// La API de info64 (con keys, el detalle primero), con lo justo para sus parsers.
+		mockInfo64({
+			'/api/3/vega/torneo-inventado/': apiRow({ key: 'torneo-inventado', name: 'Torneo inventado', start: '2026-09-01' }),
+			'/api/3/vega/torneo-inventado/players/': playersJson(players),
+			'/api/3/vega/torneo-inventado/games/': gamesJson(pgn)
 		})
 		// Pasos de verdad, sin Workflow: cada uno se ejecuta y su salida pasa por
 		// JSON, como la guarda Workflows.

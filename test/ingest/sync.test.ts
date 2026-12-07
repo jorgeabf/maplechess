@@ -1,5 +1,6 @@
 import { env, type WorkflowEvent, type WorkflowStep } from 'cloudflare:workers'
 import { describe, expect, it } from 'vitest'
+import type { ApiTournament } from '../../src/ingest/info64/api'
 import type { EventTournament } from '../../src/ingest/info64/parse'
 import {
 	Info64SyncWorkflow,
@@ -48,13 +49,30 @@ describe('selectPending', () => {
 describe('Info64SyncWorkflow', () => {
 	it('sigue con los demás torneos si uno falla tras sus reintentos', async () => {
 		// Pasos de mentira: sin pedir nada a info64, el torneo «roto» falla y el
-		// «sano» devuelve lo justo para seguir. Los de la base se ejecutan.
+		// «sano» devuelve lo justo para seguir. Los de la base se ejecutan. Con
+		// keys, por la API: primero el detalle de cada uno.
+		const api: ApiTournament = {
+			key: '',
+			type: 'individual',
+			name: 'Inventado',
+			startDate: '2026-10-01',
+			endDate: '2026-10-02',
+			city: null,
+			timeControl: null,
+			lastUpdate: null,
+			broadcasts: [],
+			rounds: [],
+			roundCount: null,
+			related: []
+		}
+		const standings = { round: null, rounds: null, tiebreaks: [], rows: [] }
 		const steps: string[] = []
 		const step = {
 			do: async (name: string, ...rest: unknown[]) => {
 				if (name === 'torneo roto') throw new Error('info64 no responde')
 				steps.push(name)
-				if (name.startsWith('torneo ')) return { id: 1, key: 'sano', broadcasts: [] }
+				if (name.startsWith('detalle ')) return { ...api, key: name.slice(8) }
+				if (name.startsWith('torneo ')) return { tournament: { id: 1, key: 'sano', broadcasts: [] }, standings }
 				if (name.startsWith('clasificación ')) return true
 				if (name.startsWith('partidas ')) return { games: 0, identified: 0, illegal: 0, source: null }
 				return (rest.at(-1) as () => Promise<unknown>)()
@@ -72,6 +90,8 @@ describe('Info64SyncWorkflow', () => {
 		expect(steps).toEqual([
 			'franja de info64',
 			'pendientes',
+			'detalle roto',
+			'detalle sano',
 			'torneo sano',
 			'clasificación sano',
 			'partidas sano',

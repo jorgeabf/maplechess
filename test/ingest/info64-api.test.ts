@@ -3,16 +3,19 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import {
 	apiGamesUrl,
 	apiParticipantsUrl,
-	apiRoundsUrl,
 	apiRoundUrl,
+	apiSearchUrl,
 	apiStartsAt,
-	lastPlayedRound,
+	apiTournamentsUrl,
+	apiTournamentUrl,
+	fetchPlayedRound,
 	parseApiGames,
 	parseApiPlayers,
 	parseApiRound,
-	parseApiRounds,
 	parseApiTeams,
+	parseApiTournament,
 	parseApiTournaments,
+	roundsToCheck,
 	type ApiTournament
 } from '../../src/ingest/info64/api'
 import {
@@ -136,6 +139,7 @@ describe('parseApiTournaments', () => {
 					{ round: 2, date: '2026-11-29', startsAt: '2026-11-29 10:00' },
 					{ round: 3, date: null, startsAt: null }
 				],
+				roundCount: 3,
 				related: [
 					{ key: 'open-inventado-2026', label: 'Grupo A' },
 					{ key: 'team/liga-inventada', label: 'Grupo B' }
@@ -145,9 +149,10 @@ describe('parseApiTournaments', () => {
 		expectNoSecrets(tournaments)
 	})
 
-	it('el ritmo, arriba o en metadata', () => {
-		const top = { ...row, rateofplay: '25 min', metadata: { ...row.metadata, rateofplay: '' } }
-		expect(parseApiTournaments(JSON.stringify({ count: 1, results: [top] })).tournaments[0].timeControl).toBe('25 min')
+	it('el ritmo y las rondas, en metadata o arriba (el detalle, según su esquema)', () => {
+		const top = { ...row, rateofplay: '25 min', numberofrounds: 9, metadata: { ...row.metadata, rateofplay: '' } }
+		const [t] = parseApiTournaments(JSON.stringify({ count: 1, results: [top] })).tournaments
+		expect(t).toMatchObject({ timeControl: '25 min', roundCount: 9 })
 	})
 
 	it('sin metadata ni grupo, vacíos', () => {
@@ -157,8 +162,72 @@ describe('parseApiTournaments', () => {
 			type: 'team',
 			broadcasts: [],
 			rounds: [],
+			roundCount: null,
 			related: []
 		})
+	})
+
+	it('una fila sin slug válido se salta, pero cuenta: la página siguiente empieza tras ella', () => {
+		const odd = { slug: '../fuera', name: 'Slug raro', startdate: '2026-09-01', team_tournament: false }
+		expect(parseApiTournaments(JSON.stringify({ count: 2, results: [row, odd] }))).toMatchObject({
+			rows: 2,
+			tournaments: [{ key: 'open-inventado-2026' }]
+		})
+	})
+
+	it('una fecha imposible queda vacía', () => {
+		const odd = { count: 1, results: [{ slug: 'raro', name: 'Raro', startdate: '2026-13-01', team_tournament: false }] }
+		expect(parseApiTournaments(JSON.stringify(odd)).tournaments[0].startDate).toBeNull()
+	})
+
+	it('una respuesta sin la forma de la API es un PageFormatError', () => {
+		expect(() => parseApiTournaments('<html>Not Found</html>')).toThrow(PageFormatError)
+		expect(() => parseApiTournaments(JSON.stringify({ detail: 'Not found.' }))).toThrow(PageFormatError)
+	})
+
+	it('si hay otra página (la búsqueda)', () => {
+		const page = { count: 11, next: 'https://info64.org/api/3/search?page=2', results: [row] }
+		expect(parseApiTournaments(JSON.stringify(page))).toMatchObject({ count: 11, rows: 1, next: true })
+		expect(parseApiTournaments(JSON.stringify({ ...page, next: null })).next).toBe(false)
+	})
+})
+
+describe('parseApiTournament', () => {
+	const detail = {
+		slug: 'liga-inventada',
+		name: 'Liga Inventada',
+		city: 'Ninguna Parte',
+		startdate: '2026-10-03',
+		enddate: '2026-12-12',
+		chiefarbiter: 'Árbitro Secreto',
+		rateofplay: '90 min + 30 s',
+		numberofrounds: 9,
+		last_update: '2026-12-03T21:23:31+01:00'
+	}
+
+	it('el detalle, como una fila de la lista: el tipo, por la ruta', () => {
+		const t = parseApiTournament(JSON.stringify(detail), 'team/liga-inventada')
+		expect(t).toEqual({
+			key: 'team/liga-inventada',
+			type: 'team',
+			name: 'Liga Inventada',
+			startDate: '2026-10-03',
+			endDate: '2026-12-12',
+			city: 'Ninguna Parte',
+			timeControl: '90 min + 30 s',
+			lastUpdate: '2026-12-03T21:23:31+01:00',
+			broadcasts: [],
+			rounds: [],
+			roundCount: 9,
+			related: []
+		})
+		expectNoSecrets(t)
+	})
+
+	it('si no es el torneo pedido, o no tiene su forma, PageFormatError', () => {
+		expect(() => parseApiTournament(JSON.stringify(detail), 'otro')).toThrow(PageFormatError)
+		expect(() => parseApiTournament(JSON.stringify(detail), 'liga-inventada')).not.toThrow()
+		expect(() => parseApiTournament(JSON.stringify({ detail: 'Not found.' }), 'x')).toThrow(PageFormatError)
 	})
 })
 
@@ -188,7 +257,11 @@ describe('las URL de la API', () => {
 		)
 		expect(apiGamesUrl('team/liga-inventada')).toBe('https://info64.org/api/3/orion/liga-inventada/games/')
 		expect(apiRoundUrl('open-inventado', 3)).toBe('https://info64.org/api/3/vega/open-inventado/rounds/3/')
-		expect(apiRoundsUrl('open-inventado')).toBe('https://info64.org/api/3/vega/open-inventado/rounds/?page=1')
+		expect(apiTournamentUrl('team/liga-inventada')).toBe('https://info64.org/api/3/orion/liga-inventada/')
+		expect(apiTournamentsUrl(1000)).toBe('https://info64.org/api/3/tournaments?limit=500&offset=1000')
+		expect(apiSearchUrl('2026-12-06T23:10:05Z', 2)).toBe(
+			'https://info64.org/api/3/search?last_update=2026-12-06T23%3A10%3A05Z&page=2'
+		)
 	})
 })
 
@@ -304,7 +377,7 @@ describe('parseApiGames', () => {
 	})
 })
 
-describe('parseApiRound y lastPlayedRound', () => {
+describe('parseApiRound y la ronda de la clasificación', () => {
 	const pairing = (board: number, white: number, black: number | null, result: string) => ({
 		white: { ...apiPlayer({ rank: white, name: `Jugador ${white}`, rating: 2000 + white }), points: '1.0' },
 		black: black === null ? null : { ...apiPlayer({ rank: black, title: 'IM', name: `Jugador ${black}` }), points: '1.0' },
@@ -330,31 +403,79 @@ describe('parseApiRound y lastPlayedRound', () => {
 					white: { startRank: 4, name: 'Jugador 4', rating: 2004 },
 					black: { startRank: 7, name: 'Jugador 7', rating: null }
 				}
-			]
+			],
+			// Emparejada y sin jugar: el descanso ya trae su punto.
+			played: false
 		})
 		expect(() => parseApiRound(JSON.stringify({ detail: 'Not found.' }))).toThrow(PageFormatError)
 	})
 
-	it('la clasificación va tras la última ronda con un resultado entre dos jugadores', () => {
-		const rounds = parseApiRounds(
-			JSON.stringify({
-				count: 3,
-				next: null,
-				results: [
-					{ number: 1, pairings: [pairing(1, 1, 2, '1-0')] },
-					{ number: 2, pairings: [pairing(1, 1, 2, '0-1'), pairing(2, 3, null, '+  ')] },
-					// Emparejada y sin jugar: el descanso ya trae su punto.
-					{ number: 3, pairings: [pairing(1, 2, 1, '   '), pairing(2, 3, null, '+  ')] }
-				]
+	it('jugada, con un resultado entre dos jugadores, también por incomparecencia', () => {
+		const round = (result: string) => JSON.stringify({ number: 1, pairings: [pairing(1, 1, 2, result)] })
+		expect(parseApiRound(round('½-½')).played).toBe(true)
+		expect(parseApiRound(round('+--')).played).toBe(true)
+		expect(parseApiRound(round('   ')).played).toBe(false)
+	})
+
+	const cal = (...dates: (string | null)[]) => dates.map((date, i) => ({ round: i + 1, date, startsAt: null }))
+
+	it('se mira hacia atrás desde la última ronda con fecha de hoy o anterior', () => {
+		const rounds = cal('2026-11-28', '2026-11-29', '2026-12-05', '2026-12-06')
+		expect(roundsToCheck({ rounds, roundCount: 4 }, '2026-12-05')).toEqual([3, 2, 1])
+		expect(roundsToCheck({ rounds, roundCount: 4 }, '2026-12-31')).toEqual([4, 3, 2, 1])
+		// Aún sin empezar: ninguna.
+		expect(roundsToCheck({ rounds, roundCount: 4 }, '2026-11-27')).toEqual([])
+	})
+
+	it('sin fechas, desde la última', () => {
+		expect(roundsToCheck({ rounds: cal(null, null, null), roundCount: 3 }, '2026-12-05')).toEqual([3, 2, 1])
+		expect(roundsToCheck({ rounds: [], roundCount: 2 }, '2026-12-05')).toEqual([2, 1])
+		expect(roundsToCheck({ rounds: [], roundCount: null }, '2026-12-05')).toEqual([])
+	})
+
+	describe('fetchPlayedRound', () => {
+		let requested: string[] = []
+		const mock = (rounds: Record<number, string | number>) => {
+			requested = []
+			vi.spyOn(globalThis, 'fetch').mockImplementation(async (input, init) => {
+				const url = new Request(input, init).url
+				requested.push(new URL(url).pathname)
+				const n = Number(/\/rounds\/(\d+)\/$/.exec(url)?.[1])
+				const body = rounds[n]
+				if (typeof body === 'number') return new Response('', { status: body })
+				return body === undefined ? new Response('', { status: 404 }) : new Response(body)
 			})
-		)
-		expect(rounds.rounds).toEqual([
-			{ round: 1, played: true },
-			{ round: 2, played: true },
-			{ round: 3, played: false }
-		])
-		expect(lastPlayedRound(rounds.rounds)).toBe(2)
-		expect(lastPlayedRound([])).toBeNull()
+		}
+		const round = (n: number, result: string) => JSON.stringify({ number: n, pairings: [pairing(1, 1, 2, result)] })
+
+		beforeEach(() => {
+			vi.useFakeTimers({ toFake: ['setTimeout'] })
+		})
+
+		afterEach(() => {
+			vi.restoreAllMocks()
+			vi.useRealTimers()
+		})
+
+		it('la primera con resultado, una petición cada vez', async () => {
+			mock({ 3: round(3, '   '), 2: round(2, '1-0'), 1: round(1, '0-1') })
+			const played = fetchPlayedRound('open-inventado', [3, 2, 1])
+			await vi.runAllTimersAsync()
+			expect(await played).toBe(2)
+			expect(requested).toEqual(['/api/3/vega/open-inventado/rounds/3/', '/api/3/vega/open-inventado/rounds/2/'])
+		})
+
+		it('una ronda que la API no tiene cuenta como no jugada; ninguna jugada, null', async () => {
+			mock({ 1: round(1, '   ') })
+			const played = fetchPlayedRound('open-inventado', [2, 1])
+			await vi.runAllTimersAsync()
+			expect(await played).toBeNull()
+		})
+
+		it('otro error falla', async () => {
+			mock({ 2: 500 })
+			await expect(fetchPlayedRound('open-inventado', [2, 1])).rejects.toThrow(/500/)
+		})
 	})
 })
 
@@ -370,6 +491,7 @@ describe('el ensayo: comparaciones', () => {
 		lastUpdate: null,
 		broadcasts: [],
 		rounds: [],
+		roundCount: null,
 		related: [],
 		...extra
 	})
@@ -388,8 +510,7 @@ describe('el ensayo: comparaciones', () => {
 	})
 	const ctx = (excluded: string[] = []): RehearsalContext => ({
 		excluded: new Set(excluded),
-		today: '2026-12-04',
-		from: '2014-01-01'
+		today: '2026-12-04'
 	})
 	const BROADCAST = 'https://lichess.org/broadcast/x/abcdEFGH'
 
@@ -647,13 +768,10 @@ describe('INFO64_SYNC con api: ensayo', () => {
 				results: playersJson ? playersJson(players) : players
 			}),
 			[`/api/3/vega/${A}/games/`]: JSON.stringify({ slug: A, last_update: '2026-12-03T20:00:00Z', pgn_base64: base64(GAMES) }),
-			[`/api/3/vega/${A}/rounds/?page=1`]: JSON.stringify({
-				count: 2,
-				next: null,
-				results: [
-					{ ...calendar[0], pairings: [apiPairing(1, PLAYERS[0], PLAYERS[1], '1-0')] },
-					{ ...calendar[1], pairings: [apiPairing(1, PLAYERS[0], PLAYERS[2], '   '), apiPairing(2, PLAYERS[1], null, '+  ')] }
-				]
+			// La ronda de la clasificación: hacia atrás desde la última con fecha de hoy o anterior.
+			[`/api/3/vega/${A}/rounds/1/`]: JSON.stringify({
+				...calendar[0],
+				pairings: [apiPairing(1, PLAYERS[0], PLAYERS[1], '1-0')]
 			}),
 			[`/api/3/vega/${A}/rounds/2/`]: JSON.stringify({
 				...calendar[1],
