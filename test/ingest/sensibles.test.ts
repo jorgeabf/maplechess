@@ -1,5 +1,6 @@
 import { env, type WorkflowEvent, type WorkflowStep } from 'cloudflare:workers'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { apiRow, gamesJson, listJson, playersJson } from './info64-falsa'
 import { buildGameRows } from '../../src/ingest/games'
 import { Info64SyncWorkflow, type Info64SyncParams } from '../../src/ingest/info64/sync'
 import type { TournamentPlayer } from '../../src/ingest/info64/parse'
@@ -188,6 +189,36 @@ describe('torneos sensibles en la pasada de info64', () => {
 		[IN_PRISON]: `<h1>Open Sala Inventada</h1><div id="dates">Centro Penitenciario Inventado, from <span class="mommentdate short">2026-09-01</span> to <span class="mommentdate short">2026-09-01</span></div><table id="initial-ranking-table"><tbody>${ranking('Sala')}</tbody></table>`,
 		[`${IN_PRISON}/games`]: `<textarea id="pgnText">${pgn('Sala')}</textarea>`
 	}
+	// La API: la diaria (la búsqueda) y las pasadas a mano con keys (el detalle).
+	const apiPlayers = (prefix: string) =>
+		JSON.stringify(
+			playersJson(
+				[1, 2].map((rank) => ({
+					startRank: rank,
+					team: null,
+					title: null,
+					name: `${prefix} Inventado, Jugador ${rank}`,
+					fed: 'ESP',
+					rating: 1800 + rank,
+					fideId: 930100 + rank
+				}))
+			)
+		)
+	const rows: Record<string, object> = {
+		[SENSITIVE]: apiRow({ key: SENSITIVE, name: 'Campeonato Inventado para Sordos', start: '2026-09-01' }),
+		[OTHER]: apiRow({ key: OTHER, name: 'Open Inventado', start: '2026-09-01' }),
+		[IN_PRISON]: apiRow({ key: IN_PRISON, name: 'Open Sala Inventada', city: 'Centro Penitenciario Inventado', start: '2026-09-01' })
+	}
+	pages['api/3/search'] = JSON.stringify(listJson([rows[SENSITIVE], rows[OTHER]]))
+	for (const [key, prefix] of [
+		[SENSITIVE, 'Sordo'],
+		[OTHER, 'Abierto'],
+		[IN_PRISON, 'Sala']
+	]) {
+		pages[`api/3/vega/${key}/`] = JSON.stringify(rows[key])
+		pages[`api/3/vega/${key}/players/`] = apiPlayers(prefix)
+		pages[`api/3/vega/${key}/games/`] = JSON.stringify(gamesJson(pgn(prefix)))
+	}
 
 	// Pasos de verdad, sin Workflow: cada uno se ejecuta y su salida pasa por JSON.
 	const step = {
@@ -215,6 +246,7 @@ describe('torneos sensibles en la pasada de info64', () => {
 
 	afterEach(() => {
 		vi.restoreAllMocks()
+		vi.useRealTimers()
 	})
 
 	it('apunta para revisarlo el que lo parece y, mientras, lo guarda como los demás', async () => {
@@ -240,9 +272,13 @@ describe('torneos sensibles en la pasada de info64', () => {
 
 	it('marcado, ni la diaria ni una pasada a mano lo piden ni lo guardan', async () => {
 		await mark('info64', SENSITIVE, 1)
+		// A la 01:05 de Madrid: la diaria, dentro de la franja.
+		vi.useFakeTimers({ toFake: ['Date'], now: new Date('2026-12-08T00:05:00Z') })
 		await run(window)
+		await run({ from: '', to: '', diaria: true })
 		await run({ from: '', to: '', keys: [SENSITIVE], force: true })
-		expect(requested.filter((path) => path.startsWith(SENSITIVE))).toEqual([])
+		expect(requested.filter((path) => path.includes(SENSITIVE))).toEqual([])
+		expect(requested).toContain(`api/3/vega/${OTHER}/players/`)
 		expect(requested).toContain(OTHER)
 		expect(await count('SELECT count(*) AS n FROM tournaments WHERE source_key = ?1', SENSITIVE)).toBe(0)
 	})

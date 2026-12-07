@@ -16,6 +16,7 @@ import { parseGames, parsePgnDate } from '../../src/lib/chess/pgn'
 import { validDate } from '../../src/lib/dates'
 import { FIDE_LIST_KEY } from '../../src/lib/db/players'
 import { healthKey, type HealthRun } from '../../src/lib/salud'
+import { apiRow, gamesJson, listJson, mockInfo64, playersJson } from './info64-falsa'
 
 // Guardas de no-regresión de la ingesta: una lectura vacía, parcial o con otra
 // forma no sustituye lo guardado (repo.ts). Nombres inventados.
@@ -172,40 +173,28 @@ async function health(run: HealthRun) {
 }
 
 describe('pasada diaria de info64', () => {
-	let pages: Record<string, string | number> = {}
+	let routes: Record<string, unknown> = {}
+	const row = apiRow({ key: KEY, name: 'Torneo de las guardas', start: '2026-09-01', end: '2026-09-05' })
 
 	beforeEach(async () => {
 		await clean()
-		const ranking = players
-			.map(
-				(p) =>
-					`<tr><td class="playerstartrank">${p.startRank}</td><td class="playername">${p.name}</td>` +
-					`<td class="playerfideratid">${p.fideId}</td></tr>`
-			)
-			.join('')
-		// Una ronda ya jugada en el calendario: entra en la ventana y no en las próximas.
-		const events = JSON.stringify([{ title: 'R.1 - Torneo de las guardas', url: `/${KEY}/`, start: '2026-09-01T17:00:00' }])
-		pages = {
-			'events.json': events,
-			// La lista de la API, para los torneos sin calendario: aquí, vacía.
-			'api/3/tournaments': JSON.stringify({ count: 0, results: [] }),
-			[KEY]: `<h1>Torneo de las guardas</h1><table id="initial-ranking-table"><tbody>${ranking}</tbody></table>`,
-			[`${KEY}/games`]: `<textarea id="pgnText">${pgnOf(10)}</textarea>`
+		routes = {
+			'/api/3/search': listJson([row]),
+			[`/api/3/vega/${KEY}/players/`]: playersJson(players),
+			[`/api/3/vega/${KEY}/games/`]: gamesJson(pgnOf(10)),
+			'/events.json': []
 		}
-		vi.spyOn(globalThis, 'fetch').mockImplementation(async (input) => {
-			const url = new URL(String(input instanceof Request ? input.url : input))
-			const path = url.pathname.replace(/^\//, '')
-			const page = pages[path]
-			if (typeof page === 'number') return new Response('', { status: page })
-			return page === undefined ? new Response('no encontrado', { status: 404 }) : new Response(page)
-		})
+		mockInfo64(routes)
+		// A la 01:05 de Madrid: dentro de la franja.
+		vi.useFakeTimers({ toFake: ['Date'], now: new Date('2026-12-08T00:05:00Z') })
 	})
 
 	afterEach(() => {
 		vi.restoreAllMocks()
+		vi.useRealTimers()
 	})
 
-	const daily = { payload: { from: '2026-08-01', to: '2026-10-01', pairings: 'also' } } as WorkflowEvent<Info64SyncParams>
+	const daily = { payload: { from: '', to: '', diaria: true } } as WorkflowEvent<Info64SyncParams>
 	const run = () =>
 		(Object.assign(Object.create(Info64SyncWorkflow.prototype), { env }) as Info64SyncWorkflow).run(daily, step)
 
@@ -218,40 +207,38 @@ describe('pasada diaria de info64', () => {
 
 	it('un PGN con un comentario sin cerrar no borra las partidas guardadas: avisa', async () => {
 		await run()
-		await db.prepare('UPDATE tournaments SET games_checked_at = NULL').run()
 		// En la novena: se leen 9 de 10, más de la mitad, así que sólo lo para la
 		// cuenta de cabeceras Event.
-		pages[`${KEY}/games`] = `<textarea id="pgnText">${pgnOf(10, 8)}</textarea>`
+		routes[`/api/3/vega/${KEY}/games/`] = gamesJson(pgnOf(10, 8))
 		await run()
 		expect(await count('SELECT count(*) AS n FROM games')).toBe(10)
 		expect(await health('info64')).toMatchObject({ ok: 1, fallos: 0, avisos: 1 })
 	})
 
-	it('una página sin ranking conserva los participantes y las partidas siguen con su FIDE ID', async () => {
+	it('una lectura sin participantes los conserva y las partidas siguen con su FIDE ID', async () => {
 		await run()
-		await db.prepare('UPDATE tournaments SET games_checked_at = NULL').run()
-		pages[KEY] = '<h1>Torneo de las guardas</h1>'
+		routes[`/api/3/vega/${KEY}/players/`] = playersJson([])
 		await run()
 		expect(await count('SELECT count(*) AS n FROM participations')).toBe(20)
 		expect(await count('SELECT count(*) AS n FROM games WHERE white_fide_id IS NULL OR black_fide_id IS NULL')).toBe(0)
 		expect(await health('info64')).toMatchObject({ ok: 1, avisos: 1 })
 	})
 
-	it('una página con otra forma o un 404 cuentan como fallo, sin reintentos ni cambios', async () => {
+	it('una respuesta con otra forma o un 404 cuentan como fallo, sin reintentos ni cambios', async () => {
 		await run()
-		await db.prepare('UPDATE tournaments SET games_checked_at = NULL').run()
-		pages[KEY] = '<p>Nueva web de info64</p>'
+		routes[`/api/3/vega/${KEY}/players/`] = '<p>Nueva web de info64</p>'
 		await run()
 		expect(await count('SELECT count(*) AS n FROM games')).toBe(10)
 		expect(await health('info64')).toMatchObject({ ok: 0, fallos: 1 })
 
-		pages[KEY] = 404
+		routes[`/api/3/vega/${KEY}/players/`] = 404
 		await run()
 		expect(await health('info64')).toMatchObject({ ok: 0, fallos: 1 })
 		expect(await count('SELECT count(*) AS n FROM participations')).toBe(20)
 	})
 
 	it('una pasada a mano (keys) no escribe la salud', async () => {
+		routes[`/api/3/vega/${KEY}/`] = row
 		const manual = { payload: { from: '', to: '', keys: [KEY] } } as WorkflowEvent<Info64SyncParams>
 		await (Object.assign(Object.create(Info64SyncWorkflow.prototype), { env }) as Info64SyncWorkflow).run(manual, step)
 		expect(await count('SELECT count(*) AS n FROM games')).toBe(10)

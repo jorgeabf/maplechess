@@ -3,11 +3,12 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { parseStandingsPage, type StandingsPage, type TournamentPlayer } from '../../src/ingest/info64/parse'
 import { Info64SyncWorkflow, type Info64SyncParams } from '../../src/ingest/info64/sync'
 import { replaceParticipations, replaceStandings, upsertTournament } from '../../src/ingest/repo'
-import { addDays, madridDate } from '../../src/lib/dates'
+import { addDays } from '../../src/lib/dates'
 import { healthKey, type HealthRun } from '../../src/lib/salud'
 import standingsHtml from '../fixtures/info64/standings.html?raw'
 import standingsUnplayedHtml from '../fixtures/info64/standings-unplayed.html?raw'
 import teamStandingsHtml from '../fixtures/info64/team-standings.html?raw'
+import { apiRow, gamesJson, listJson, mockInfo64, playersJson, roundJson } from './info64-falsa'
 
 // Clasificación del torneo (tabla standings): su guardado, sus guardas y los
 // pasos de INFO64_SYNC que la leen. Nombres inventados, los del fixture.
@@ -129,9 +130,16 @@ async function health(run: HealthRun) {
 }
 
 describe('INFO64_SYNC', () => {
-	let pages: Record<string, string | number> = {}
+	let pages: Record<string, unknown> = {}
 	let requested: string[] = []
-	const today = madridDate(new Date())
+	// A la 01:05 de Madrid de ese día: dentro de la franja.
+	const today = '2026-12-08'
+	const day = (n: number) => `${addDays(today, n)}`
+	// Siete rondas: la 5, ayer; la 6, emparejada para pasado mañana.
+	const calendar = [-5, -4, -3, -2, -1, 2, 3].map((n, i) => ({ number: i + 1, date: day(n), time: '17:00' }))
+	const row = apiRow({ key: KEY, name: 'Open inventado', start: day(-5), end: day(3), calendar })
+	const pairing = (round: number, result: string) =>
+		roundJson(round, calendar[round - 1].date, [[players[1], players[0], result]])
 
 	beforeEach(async () => {
 		await clean()
@@ -142,67 +150,64 @@ describe('INFO64_SYNC', () => {
 					`<td class="playerfideratid">${p.fideId}</td></tr>`
 			)
 			.join('')
-		// La ronda 5 ya jugada (entra en la ventana) y la 6, emparejada para pasado mañana.
 		const events = JSON.stringify([
-			{ title: 'R.5 - Open inventado', url: `/${KEY}/`, start: `${addDays(today, -1)}T17:00:00` },
-			{ title: 'R.6 - Open inventado', url: `/${KEY}/`, start: `${addDays(today, 2)}T17:00:00` }
+			{ title: 'R.5 - Open inventado', url: `/${KEY}/`, start: `${day(-1)}T17:00:00`, className: '' },
+			{ title: 'R.6 - Open inventado', url: `/${KEY}/`, start: `${day(2)}T17:00:00`, className: '' }
 		])
 		pages = {
-			'events.json': events,
-			// La lista de la API, para los torneos sin calendario: aquí, vacía.
-			'api/3/tournaments': JSON.stringify({ count: 0, results: [] }),
-			[KEY]: `<h1>Open inventado</h1><table id="initial-ranking-table"><tbody>${ranking}</tbody></table>`,
-			[`${KEY}/standings`]: standingsHtml,
-			[`${KEY}/games`]: '<div class="well">There are no games.</div>',
-			[`${KEY}/6`]:
-				`<div id="round"><h2>Pairings of round 6 - ${addDays(today, 2)} - 17:00</h2></div>` +
-				'<table id="pairing-table"><thead><tr><th>Brd.</th><th>White</th><th>Ran.</th><th>Black</th><th>Ran.</th></tr></thead>' +
-				'<tbody><tr><td>1</td><td>Fabuzo Lerinat, Tomeco</td><td>2</td><td>Morivek Dasul, Pelo</td><td>1</td></tr></tbody></table>'
+			'/events.json': events,
+			// La diaria, por la API: la clasificación llega con los participantes.
+			'/api/3/search': listJson([row]),
+			[`/api/3/vega/${KEY}/players/`]: playersJson(players, [3.5, 4.5, 2, 1.5, 1]),
+			[`/api/3/vega/${KEY}/rounds/5/`]: pairing(5, '1-0'),
+			[`/api/3/vega/${KEY}/rounds/6/`]: pairing(6, '   '),
+			[`/api/3/vega/${KEY}/games/`]: gamesJson(''),
+			// Las pasadas de sólo la clasificación, por las páginas.
+			[`/${KEY}`]: `<h1>Open inventado</h1><table id="initial-ranking-table"><tbody>${ranking}</tbody></table>`,
+			[`/${KEY}/standings`]: standingsHtml
 		}
-		requested = []
-		vi.spyOn(globalThis, 'fetch').mockImplementation(async (input) => {
-			const url = new URL(String(input instanceof Request ? input.url : input))
-			const path = url.pathname.replace(/^\//, '')
-			requested.push(path)
-			const page = pages[path]
-			if (typeof page === 'number') return new Response('', { status: page })
-			return page === undefined ? new Response('no encontrado', { status: 404 }) : new Response(page)
-		})
+		;({ requested } = mockInfo64(pages))
+		vi.useFakeTimers({ toFake: ['Date'], now: new Date(`${today}T00:05:00Z`) })
 	})
 
 	afterEach(() => {
 		vi.restoreAllMocks()
+		vi.useRealTimers()
 	})
 
-	const daily: Info64SyncParams = { from: addDays(today, -60), to: today, pairings: 'also' }
+	const daily: Info64SyncParams = { from: '', to: '', diaria: true }
 	const id = async () => (await db.prepare('SELECT id FROM tournaments WHERE source_key = ?1').bind(KEY).first<{ id: number }>())!.id
 
-	it('la diaria la guarda tras los participantes y no la pide otra vez con los emparejamientos', async () => {
+	it('la diaria la guarda tras los participantes, con la ronda de la API y sin pedir la página', async () => {
 		await run(daily)
 		expect(await rows(await id())).toHaveLength(5)
-		expect(requested.filter((p) => p.endsWith('/standings'))).toHaveLength(1)
+		expect(await meta(await id())).toEqual({ rounds: 7, round: 5, tiebreaks: '["BH"]' })
+		expect(requested.filter((p) => p.endsWith('/standings'))).toHaveLength(0)
 		expect(await health('info64')).toMatchObject({ ok: 1, fallos: 0, avisos: 0 })
 	})
 
-	it('una clasificación con otra forma es un aviso: las partidas se leen igual', async () => {
-		pages[`${KEY}/standings`] = '<p>Nueva web de info64</p>'
+	it('si falla la ronda de la clasificación es un aviso: las partidas se leen igual', async () => {
+		pages[`/api/3/vega/${KEY}/rounds/5/`] = 500
 		await run(daily)
-		expect(requested).toContain(`${KEY}/games`)
+		expect(requested).toContain(`/api/3/vega/${KEY}/games/`)
+		expect(await rows(await id())).toEqual([])
 		expect(await health('info64')).toMatchObject({ ok: 1, fallos: 0, avisos: 1 })
 	})
 
-	it('sin página de clasificación (404), sin clasificación y sin aviso', async () => {
-		delete pages[`${KEY}/standings`]
+	it('sin puntos, sin clasificación, sin aviso y sin mirar las rondas', async () => {
+		pages[`/api/3/vega/${KEY}/players/`] = playersJson(players)
 		await run(daily)
 		expect(await rows(await id())).toEqual([])
+		// La 6 sí: es la de los emparejamientos.
+		expect(requested).not.toContain(`/api/3/vega/${KEY}/rounds/5/`)
 		expect(await health('info64')).toMatchObject({ ok: 1, avisos: 0 })
 	})
 
 	it('las pasadas de emparejamientos la releen en los torneos ya empezados', async () => {
 		await run(daily)
-		pages[`${KEY}/standings`] = standingsHtml.replace('after the round 5', 'after the round 6')
+		pages[`/${KEY}/standings`] = standingsHtml.replace('after the round 5', 'after the round 6')
 		await run({ from: today, to: today, pairings: 'only' })
-		expect(requested.filter((p) => p.endsWith('/standings'))).toHaveLength(2)
+		expect(requested.filter((p) => p.endsWith('/standings'))).toHaveLength(1)
 		expect(await meta(await id())).toMatchObject({ round: 6 })
 		expect(await health('emparejamientos')).toMatchObject({ ok: 1, fallos: 0, avisos: 0 })
 	})
@@ -211,14 +216,14 @@ describe('INFO64_SYNC', () => {
 		await run(daily)
 		await db.prepare('DELETE FROM standings').run()
 		const other = await tournament('otro-open-inventado', 'individual', '2026-01-10')
-		requested = []
+		requested.length = 0
 		await run({ from: addDays(today, -60), to: today, standings: 'only' })
-		expect(requested).toEqual([`${KEY}/standings`])
+		expect(requested).toEqual([`/${KEY}/standings`])
 		expect(await rows(await id())).toHaveLength(5)
 		expect(await rows(other)).toEqual([])
 		// Con keys, sólo esos, aunque empiecen fuera de la ventana.
-		requested = []
+		requested.length = 0
 		await run({ from: '', to: '', keys: ['otro-open-inventado'], standings: 'only' })
-		expect(requested).toEqual(['otro-open-inventado/standings'])
+		expect(requested).toEqual(['/otro-open-inventado/standings'])
 	})
 })

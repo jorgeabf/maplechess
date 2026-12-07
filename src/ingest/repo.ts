@@ -15,6 +15,7 @@ import { COMMUNITY_CODES, federationColumn, FEDERATIONS } from './federaciones'
 import type { FidePlayer } from './fide/parse'
 import type { DerivedColumns, GameRow, Participant, TournamentContext } from './games'
 import type { Pairing, PairedPlayer, StandingsPage, TournamentPlayer, TournamentType } from './info64/parse'
+import type { OpenBroadcastTournament, StoredListing } from './info64/diaria'
 import {
 	anonymizePgn,
 	isRetired,
@@ -340,6 +341,11 @@ export async function replaceStandings(
 			.bind(tournamentId, page.rounds, page.round, JSON.stringify(page.tiebreaks))
 	])
 	return true
+}
+
+/** Tras qué ronda va la clasificación guardada; null sin ella. */
+export async function loadStandingsRound(db: D1Database, tournamentId: number): Promise<number | null> {
+	return db.prepare('SELECT standings_round AS round FROM tournaments WHERE id = ?1').bind(tournamentId).first<number>('round')
 }
 
 /** De dónde salen las partidas de un torneo. */
@@ -1422,36 +1428,58 @@ export async function saveGroupFailures(db: D1Database, attempted: string[], fai
 	if (JSON.stringify(next) !== JSON.stringify(stored)) await saveSyncState(db, GROUP_FAILURES_KEY, JSON.stringify(next))
 }
 
-/** sync_state: lo que la diaria recuerda de los torneos sin calendario. */
-export const UNCALENDARED_KEY = 'sin_calendario'
+/**
+ * sync_state: los torneos que la diaria del calendario (hasta diciembre de 2026)
+ * leyó y no guardó, de menores por su página o por el rótulo de su pestaña. La de
+ * la API los ve en la lista y no apunta ninguno; éstos se siguen saltando.
+ */
+export const DISCARDED_KEY = 'sin_calendario'
 
-export interface UncalendaredState {
-	/**
-	 * Los que ha leído y no ha guardado: de menores por su página o por el rótulo
-	 * de su pestaña. El nombre de la API no lo dice: sin esta lista, se volverían
-	 * a pedir cada noche.
-	 */
-	descartados: string[]
-	/** Noches seguidas en que ha fallado cada uno. Uno que lee bien sale de aquí. */
-	fallos: Record<string, number>
+export async function loadDiscardedTournaments(db: D1Database): Promise<string[]> {
+	const state = JSON.parse((await loadSyncState(db, DISCARDED_KEY)) ?? '{}') as { descartados?: string[] }
+	return state.descartados ?? []
 }
 
-export async function loadUncalendaredState(db: D1Database): Promise<UncalendaredState> {
-	const state = JSON.parse((await loadSyncState(db, UNCALENDARED_KEY)) ?? '{}') as Partial<UncalendaredState>
-	return { descartados: state.descartados ?? [], fallos: state.fallos ?? {} }
+/** De info64, los guardados con esas claves, con lo que compara la lista semanal (listingUpdate). */
+export async function loadStoredListings(db: D1Database, keys: string[]): Promise<StoredListing[]> {
+	if (keys.length === 0) return []
+	const { results } = await db
+		.prepare(
+			`SELECT t.source_key AS key, t.name, t.city, t.start_date AS startDate, t.end_date AS endDate,
+				t.time_control AS timeControl, t.related
+			FROM json_each(?1) AS k CROSS JOIN tournaments AS t ON t.source = 'info64' AND t.source_key = k.value`
+		)
+		.bind(JSON.stringify(keys))
+		.all<StoredListing>()
+	return results
 }
 
-/** Apunta lo de una noche: los descartados se suman, los fallos se cuentan y los leídos bien se olvidan. */
-export async function saveUncalendaredState(
+/**
+ * De info64, los empezados hasta `today` con las partidas de lichess que acaban
+ * desde `endFrom` o, sin fecha de fin, empiezan desde `startFrom`: la diaria las
+ * relee en lichess mientras siguen abiertos (selectOpenBroadcasts). Cada parte, por
+ * su índice (tournaments_end_date, tournaments_start_date).
+ */
+export async function loadOpenBroadcastTournaments(
 	db: D1Database,
-	night: { ok: string[]; skipped: string[]; failed: string[] }
-): Promise<void> {
-	const state = await loadUncalendaredState(db)
-	const fallos = { ...state.fallos }
-	for (const key of [...night.ok, ...night.skipped]) delete fallos[key]
-	for (const key of night.failed) fallos[key] = (fallos[key] ?? 0) + 1
-	const next: UncalendaredState = { descartados: [...new Set([...state.descartados, ...night.skipped])], fallos }
-	if (JSON.stringify(next) !== JSON.stringify(state)) await saveSyncState(db, UNCALENDARED_KEY, JSON.stringify(next))
+	endFrom: string,
+	startFrom: string,
+	today: string
+): Promise<OpenBroadcastTournament[]> {
+	const columns = `id, source_key AS key, name, city, start_date AS startDate, end_date AS endDate,
+		time_control AS timeControl, games_source_url AS gamesSourceUrl, games_checked_at AS gamesCheckedAt`
+	const { results } = await db
+		.prepare(
+			`SELECT ${columns} FROM tournaments
+			WHERE end_date >= ?1 AND start_date <= ?3 AND source = 'info64' AND games_source = 'lichess'
+			UNION ALL
+			SELECT ${columns} FROM tournaments
+			WHERE end_date IS NULL AND start_date BETWEEN ?2 AND ?3 AND source = 'info64' AND games_source = 'lichess'
+			ORDER BY startDate, id`
+		)
+		.bind(endFrom, startFrom, today)
+		.all<OpenBroadcastTournament>()
+	return results
 }
 
 // --- Retransmisiones de lichess (lichess/sync.ts) ---
@@ -1516,6 +1544,18 @@ export async function loadLinkedBroadcasts(db: D1Database, tournamentId: number)
 		.bind(tournamentId)
 		.all<{ url: string }>()
 	return results.map((r) => r.url)
+}
+
+/**
+ * La retransmisión de lichess de la que salen las partidas guardadas del torneo;
+ * null si no salen de lichess. La lectura por la API la necesita: info64 cita a
+ * veces la suya sólo en el texto libre, que la API no da.
+ */
+export async function loadGamesBroadcast(db: D1Database, tournamentId: number): Promise<string | null> {
+	return db
+		.prepare(`SELECT games_source_url AS url FROM tournaments WHERE id = ?1 AND games_source = 'lichess'`)
+		.bind(tournamentId)
+		.first<string>('url')
 }
 
 /** De esos FIDE ID, los de jugadores españoles (los de la tabla players). */

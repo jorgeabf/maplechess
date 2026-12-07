@@ -12,16 +12,28 @@ import { saveHealth, type HealthCounts } from '../../lib/salud'
 import { refreshExampleStep } from '../ejemplo'
 import { buildGameRows, type Participant } from '../games'
 import { fetchText, HttpError } from '../http'
-import { fetchBroadcastPgn, gamesOfTournament, LICHESS_STEP, parseBroadcastUrl, resolveTourId } from '../lichess/api'
+import {
+	fetchBroadcastPgn,
+	gamesOfTournament,
+	LICHESS_PAUSE,
+	LICHESS_STEP,
+	parseBroadcastUrl,
+	resolveTourId
+} from '../lichess/api'
 import {
 	deletePastPairings,
 	loadCheckedTournaments,
+	loadDiscardedTournaments,
 	loadExcluded,
+	loadGamesBroadcast,
 	loadLinkedBroadcasts,
+	loadOpenBroadcastTournaments,
 	loadParticipants,
+	loadStandingsRound,
+	loadStoredListings,
 	loadTournamentIds,
 	loadTournamentsStarting,
-	loadUncalendaredState,
+	loadTournamentContext,
 	markGamesChecked,
 	proposeSensitive,
 	refreshTotals,
@@ -31,7 +43,6 @@ import {
 	saveGames,
 	saveGroup,
 	saveGroupFailures,
-	saveUncalendaredState,
 	upsertTournament,
 	type CheckedTournament,
 	type GamesSource
@@ -39,7 +50,40 @@ import {
 import { isListedMinors, isMinorsTournament } from '../menores'
 import { isListedCopy } from '../repetidos'
 import { sensitiveName } from '../sensibles'
-import { API_HEADERS, API_MAX_PAGES, apiTournamentsUrl, INFO64_URL, parseApiTournaments, type ApiTournament } from './api'
+import {
+	API_HEADERS,
+	API_MAX_PAGES,
+	apiGamesUrl,
+	apiRoundUrl,
+	apiSearchUrl,
+	apiTournamentsUrl,
+	fetchApiParticipants,
+	fetchApiTournament,
+	fetchPlayedRound,
+	INFO64_URL,
+	parseApiGames,
+	parseApiRound,
+	parseApiTournaments,
+	roundsToCheck,
+	type ApiTournament
+} from './api'
+import {
+	isWeeklyNight,
+	listingUpdate,
+	loadDailyState,
+	missingTournaments,
+	MISSING_PER_WEEK,
+	nextDailyState,
+	saveDailyState,
+	searchSince,
+	SEARCH_MAX_PAGES,
+	selectChanged,
+	selectMissing,
+	selectOpenBroadcasts,
+	tournamentInput,
+	type DailyContext,
+	type DailyNight
+} from './diaria'
 import {
 	compareList,
 	compareSample,
@@ -68,7 +112,6 @@ import {
 	parseEvents,
 	parseGamesPage,
 	parseGroupPage,
-	parseRoundPage,
 	parseStandingsPage,
 	parseTeamListing,
 	parseTournamentPage,
@@ -76,6 +119,7 @@ import {
 	PageFormatError,
 	relatedGroup,
 	type EventTournament,
+	type StandingsPage,
 	type TournamentPlayer,
 	type TournamentType,
 	type UpcomingRound
@@ -84,10 +128,21 @@ import {
 const SOURCE = 'info64'
 
 export interface Info64SyncParams {
-	/** Ventana de fechas de ronda (YYYY-MM-DD, ambas incluidas). */
+	/**
+	 * La pasada diaria por la API (syncDaily, info64/diaria.ts): los torneos
+	 * cambiados desde la anterior, las partidas de lichess de los abiertos, los
+	 * emparejamientos y, una noche por semana, la lista entera. Sin from ni to.
+	 */
+	diaria?: boolean
+	/** Con diaria: lee también la lista entera, aunque no sea la noche de la semana que toca. */
+	semanal?: boolean
+	/**
+	 * Ventana de fechas de ronda (YYYY-MM-DD, ambas incluidas), por el calendario
+	 * y las páginas: para las cargas encadenadas (chain), hasta el PR que las quite.
+	 */
 	from: string
 	to: string
-	/** Sólo estos torneos ("slug" o "team/slug"), sin consultar el calendario. */
+	/** Sólo estos torneos ("slug" o "team/slug"), sin consultar el calendario, por la API. */
 	keys?: string[]
 	/** Vuelve a leer torneos que ya se dieron por cerrados. */
 	force?: boolean
@@ -99,9 +154,9 @@ export interface Info64SyncParams {
 	chain?: { until: string; months: number }
 	/**
 	 * Emparejamientos publicados de la próxima ronda de cada torneo individual
-	 * que juegue en los próximos PAIRINGS_DAYS días: 'also', además de la
-	 * ventana (la diaria); 'only', sólo eso, sin usar from y to (a mano). Con
-	 * keys, sólo los de esos torneos.
+	 * que juegue en los próximos PAIRINGS_DAYS días: 'also', además de la ventana
+	 * o de keys; 'only', sólo eso, sin usar from y to. Con keys, sólo los de esos
+	 * torneos. La diaria los lee siempre.
 	 */
 	pairings?: 'also' | 'only'
 	/**
@@ -220,37 +275,30 @@ export const RECHECK_DAYS = 14
 export const PAIRINGS_DAYS = 8
 
 /**
- * Torneos que el calendario no enseña: sus rondas no tienen fecha, y /events.json
- * sólo da rondas con fecha (medido el 11-nov-2026: 1.996 empezados desde 2014). La
- * diaria los busca en la lista de la API (/api/3/tournaments, de 500 en 500:
- * unas 31 peticiones) y lee como mucho UNCALENDARED_PER_NIGHT, los más
- * recientes primero: así entran los nuevos y, noche a noche, los que faltaban.
- */
-export const UNCALENDARED_PER_NIGHT = 300
-/** El primer día de la carga inicial: lo anterior no se carga. */
-export const UNCALENDARED_FROM = '2014-01-01'
-/**
  * Pocos reintentos, como los del grupo (GROUP_STEP): si info64 deja de
- * responder, los fallos seguidos lo paran en minutos y no en más de una hora. El
- * tiempo, el de FETCH_STEP: las partidas y la clasificación de un torneo grande
- * pesan más que /schedule.
+ * responder, los fallos seguidos (MAX_FAILURES_IN_A_ROW) lo paran en minutos y no
+ * en más de una hora. El tiempo, el de FETCH_STEP: las partidas y la
+ * clasificación de un torneo grande pesan más que /schedule. Los de la diaria: un
+ * torneo que falla vuelve a salir la noche siguiente (diaria.ts).
  */
-const UNCALENDARED_STEP: WorkflowStepConfig = { retries: GROUP_STEP.retries, timeout: FETCH_STEP.timeout }
+const FEW_RETRIES_STEP: WorkflowStepConfig = { retries: GROUP_STEP.retries, timeout: FETCH_STEP.timeout }
 /** Fallos seguidos tras los que se deja de leer: info64 no responde. */
-const UNCALENDARED_MAX_FAILURES = 5
+const MAX_FAILURES_IN_A_ROW = 5
+
 /**
- * Noches que se vuelve a pedir uno que falla; luego, hasta que se lea bien con
- * keys. No cuenta la noche en que fallan los primeros sin leer ninguno y también
- * la ventana del calendario: es un fallo de info64 o del parser, no de esos torneos.
+ * Los torneos sin fecha de fin cuyas partidas de lichess relee la diaria
+ * (selectOpenBroadcasts): los empezados en estos días. Con fecha de fin, hasta
+ * RECHECK_DAYS días después, como los releía la diaria del calendario.
  */
-export const UNCALENDARED_MAX_NIGHTS = 3
+export const OPEN_WINDOW_DAYS = 60
 
 /**
  * Horas de Madrid en que una pasada puede empezar a pedir a info64. Su
  * administración pidió el 25-oct-2026 que el robot le consulte sólo de 00:00 a
  * 06:00: fuera de esa franja puede responder 429. Se empieza a las 00:05 y no
- * después de las 05:00, para acabar antes de las 06:00 (la diaria tarda de 20 minutos
- * a algo más de una hora; una carga larga en ventanas encadenadas sigue a la noche siguiente).
+ * después de las 05:00, para acabar antes de las 06:00 (la diaria del calendario
+ * tardaba unos 20 minutos, y algo más de una hora con los torneos sin calendario;
+ * una carga larga en ventanas encadenadas sigue a la noche siguiente).
  */
 export const INFO64_HOURS = { from: '00:05', until: '05:00' }
 
@@ -268,8 +316,8 @@ export function msUntilInfo64Hours(date: Date): number {
 /**
  * Minuto UTC del día desde el que una carga larga puede pedir a info64 sin
  * coincidir con la diaria (CRON_INFO64_DAILY, a las 00:00 UTC), que del 1 al
- * 7-nov-2026 acabó antes de las 00:22 UTC. Si se retrasa o se alarga (con los
- * torneos sin calendario, hasta algo más de una hora), lo ve waitAfterDaily.
+ * 7-nov-2026 acabó antes de las 00:22 UTC. Si se retrasa o se alarga (la noche
+ * de la lista entera), lo ve waitAfterDaily.
  */
 const AFTER_DAILY_MINUTE = 30
 
@@ -287,7 +335,7 @@ export function msUntilAfterDaily(date: Date): number {
 	return wait * 60_000 - (date.getTime() % 60_000)
 }
 
-/** Cada cuánto y cuántas veces se mira si la diaria ha acabado: hasta las 02:00 UTC, por los torneos sin calendario. */
+/** Cada cuánto y cuántas veces se mira si la diaria ha acabado: hasta las 02:00 UTC, por si se alarga. */
 const DAILY_WAIT = '10 minutes'
 export const DAILY_WAIT_TRIES = 9
 const FINISHED = new Set(['complete', 'errored', 'terminated'])
@@ -327,24 +375,25 @@ export class Info64SyncWorkflow extends WorkflowEntrypoint<Env, Info64SyncParams
 			if (wait > 0) await step.sleep('espera a la franja de info64', wait)
 			if (params.standings === 'only') {
 				await this.syncStoredStandings(params, step)
+			} else if (params.diaria) {
+				await this.syncDaily(params, step)
 			} else {
-				const tournaments = params.pairings === 'only' ? null : await this.syncWindow(params, step)
+				// A mano: con keys, por la API; una ventana del calendario, por las páginas.
+				const tournaments =
+					params.pairings === 'only'
+						? null
+						: params.keys
+							? await this.syncKeys(params.keys, params.replace ?? false, step)
+							: await this.syncWindow(params, step)
 				// Antes de encadenar la ventana siguiente: nunca dos instancias pidiendo a info64.
 				const upcoming = params.pairings ? await this.syncUpcomingRounds(params, step) : null
-				// La salud (lib/salud.ts) sólo la escriben las pasadas programadas
-				// (schedule.ts): una a mano no debe tapar que falle la diaria.
-				const scheduled = !params.keys && !params.chain
-				// La de los emparejamientos, antes de los torneos sin calendario: la web de
-				// la FADA los lee a las 00:47 UTC (/api/emparejamientos) y la mira.
-				if (scheduled && upcoming) {
+				// La salud (lib/salud.ts) la escribe la diaria (syncDaily). De una pasada
+				// a mano, sólo la de los emparejamientos sin keys: así se comprueba a mano
+				// lo que lee la web de la FADA (/api/emparejamientos).
+				if (!params.keys && !params.chain && upcoming) {
 					await step.do('salud emparejamientos', () => saveHealth(db, 'emparejamientos', upcoming.health))
 				}
-				const daily = scheduled && tournaments !== null && params.pairings === 'also'
-				if (daily) await step.do('salud', () => saveHealth(db, 'info64', tournaments.health))
-				// Sólo la diaria, y lo último: los torneos que el calendario no enseña.
-				// Con su salud: lo que falle aquí no toca la de la ventana.
-				const uncalendared = daily ? await this.syncUncalendared(step, tournaments.keys, tournaments.health) : 0
-				const changed = (tournaments?.pending ?? 0) + (upcoming?.added ?? 0) + uncalendared
+				const changed = (tournaments?.pending ?? 0) + (upcoming?.added ?? 0)
 				if (changed > 0) {
 					await step.do('totales', () => refreshTotals(db))
 					await refreshExampleStep(step, db, 'info64')
@@ -403,7 +452,7 @@ export class Info64SyncWorkflow extends WorkflowEntrypoint<Env, Info64SyncParams
 	private async syncWindow(
 		params: Info64SyncParams,
 		step: WorkflowStep
-	): Promise<{ pending: number; health: HealthCounts; keys: string[] }> {
+	): Promise<{ pending: number; health: HealthCounts }> {
 		const today = isoDate(new Date())
 		const candidates = params.keys
 			? params.keys.map(keyToCandidate)
@@ -433,7 +482,7 @@ export class Info64SyncWorkflow extends WorkflowEntrypoint<Env, Info64SyncParams
 		const health = { ok: 0, fallos: 0, avisos: 0 }
 		const replace = params.replace ?? false
 		for (const candidate of pending) await this.syncCandidate(step, candidate, replace, health)
-		return { pending: pending.length, health, keys: candidates.map((c) => c.key) }
+		return { pending: pending.length, health }
 	}
 
 	/**
@@ -493,123 +542,376 @@ export class Info64SyncWorkflow extends WorkflowEntrypoint<Env, Info64SyncParams
 	}
 
 	/**
-	 * Los torneos que el calendario no enseña, con su salud (`sin-calendario`).
-	 * Lo que falle aquí, también la lista entera, es un fallo de esa salud: no
-	 * impide los totales ni toca la de la ventana. Devuelve cuántos ha leído.
+	 * La diaria por la API (info64/diaria.ts). En orden: los torneos cambiados
+	 * desde la anterior (/search), las partidas de lichess de los abiertos, los
+	 * emparejamientos, que la web de la FADA lee a las 00:47 UTC, y, una noche por
+	 * semana, la lista entera. Escribe la salud de `info64` (los torneos), la de
+	 * `emparejamientos` y la de `lista` (la búsqueda, la lista entera y los que
+	 * ésta lee).
 	 */
-	private async syncUncalendared(step: WorkflowStep, calendarKeys: string[], calendar: HealthCounts): Promise<number> {
+	private async syncDaily(params: Info64SyncParams, step: WorkflowStep): Promise<void> {
+		const db = this.env.DB
+		const start = await step.do('diaria inicio', async () => {
+			const now = new Date()
+			const state = await loadDailyState(db)
+			return {
+				now: now.toISOString(),
+				today: isoDate(now),
+				since: searchSince(state, now),
+				weekly: params.semanal ?? isWeeklyNight(now),
+				state,
+				// Ni los excluidos ni los que la diaria del calendario leyó y no guardó.
+				excluded: [...(await loadExcluded(db, SOURCE)), ...(await loadDiscardedTournaments(db))]
+			}
+		})
+		const ctx: DailyContext = { excluded: new Set(start.excluded), today: start.today }
 		const health = { ok: 0, fallos: 0, avisos: 0 }
-		let read = 0
+		const list = { ok: 0, fallos: 0, avisos: 0 }
+
+		let changed: ApiTournament[] | null = null
 		try {
-			read = await this.readUncalendared(step, calendarKeys, calendar, health)
+			changed = await this.searchChanged(step, start.since)
+			list.ok++
 		} catch (error) {
-			health.fallos++
-			console.warn(`[info64] sin calendario: ${String(error)}`)
+			list.fallos++
+			console.warn(`[info64] diaria: la búsqueda de los cambiados falla: ${String(error)}`)
 		}
-		await step.do('salud sin calendario', () => saveHealth(this.env.DB, 'sin-calendario', health))
-		return read
+		const rows = changed ?? []
+		const pending = selectChanged(rows, ctx)
+		console.log(`[info64] diaria: ${rows.length} cambiados desde ${start.since}, ${pending.length} para leer`)
+		const night = await this.readTournaments(step, pending, health, 'diaria')
+		// Sin búsqueda, `desde` se queda: la noche siguiente pide también lo de ésta.
+		if (changed) {
+			const state = nextDailyState(start.state, start.since, start.now, rows, night)
+			await step.do('diaria apuntada', () => saveDailyState(db, state))
+		}
+		const readTonight = new Set(pending.map((t) => t.key))
+		const broadcasts = await this.syncOpenBroadcasts(step, ctx, readTonight, health)
+
+		const upcoming = await this.syncUpcomingRounds(params, step, new Map(rows.map((t) => [t.key, t])))
+		await step.do('salud emparejamientos', () => saveHealth(db, 'emparejamientos', upcoming.health))
+		await step.do('salud', () => saveHealth(db, 'info64', health))
+
+		const missing = start.weekly ? await this.syncWeekly(step, ctx, readTonight, list) : 0
+		await step.do('salud lista', () => saveHealth(db, 'lista', list))
+		if (night.ok.length + broadcasts + upcoming.added + missing > 0) {
+			await step.do('totales', () => refreshTotals(db))
+			await refreshExampleStep(step, db, 'info64')
+		}
 	}
 
 	/**
-	 * Busca en la lista de la API (UNCALENDARED_PER_NIGHT) los que han empezado y
-	 * no están guardados, o siguen abiertos, como los del calendario
-	 * (selectPending). No relee los de esta noche (`calendarKeys`), los ya
-	 * descartados por su página ni los que llevan UNCALENDARED_MAX_NIGHTS noches
-	 * fallando, salvo que se hayan leído bien después (con keys: tienen
-	 * games_checked_at). La franja se mira antes de la lista y de cada torneo y,
-	 * si info64 deja de responder, para. Lanza si falla la lista. `calendar`, la
-	 * salud de la ventana de esta noche, y `health`, la de esta parte.
+	 * Los torneos cambiados desde `since` (/search, de 10 en 10), página a página
+	 * hasta la última. Lanza si falla una página tras sus reintentos, si son más de
+	 * SEARCH_MAX_PAGES o si acaba con menos filas de las que decía su total: entonces
+	 * `desde` no avanza.
 	 */
-	private async readUncalendared(
-		step: WorkflowStep,
-		calendarKeys: string[],
-		calendar: HealthCounts,
-		health: HealthCounts
-	): Promise<number> {
-		const open = await step.do('franja sin calendario', async () => msUntilInfo64Hours(new Date()) === 0)
-		if (!open) return 0
-		const today = isoDate(new Date())
-		const listed = await this.listApiTournaments(step, today)
-		const pending = await step.do('sin calendario', async () => {
-			const state = await loadUncalendaredState(this.env.DB)
-			const skip = new Set([...calendarKeys, ...(await loadExcluded(this.env.DB, SOURCE)), ...state.descartados])
-			const candidates = listed.filter((c) => !skip.has(c.key))
-			const checked = await loadCheckedTournaments(
-				this.env.DB,
-				SOURCE,
-				candidates.map((c) => c.key)
+	private async searchChanged(step: WorkflowStep, since: string): Promise<ApiTournament[]> {
+		const found: ApiTournament[] = []
+		let rows = 0
+		let total = 0
+		for (let page = 1; ; page++) {
+			const result = await step.do(`cambiados ${page}`, FEW_RETRIES_STEP, () =>
+				failFast(async () => parseApiTournaments(await fetchText(apiSearchUrl(since, page), API_HEADERS)))
 			)
-			const readSince = new Set(checked.filter((c) => c.gamesCheckedAt).map((c) => c.key))
-			const failing = (key: string) => (state.fallos[key] ?? 0) >= UNCALENDARED_MAX_NIGHTS && !readSince.has(key)
-			return selectUncalendared(
-				candidates.filter((c) => !failing(c.key)),
-				checked,
-				today,
-				UNCALENDARED_PER_NIGHT
-			)
-		})
-		console.log(`[info64] sin calendario: ${listed.length} en la API, ${pending.length} para leer`)
+			await step.sleep(`pausa cambiados ${page}`, PAUSE)
+			// De 10 en 10 (comprobado el 4-dic-2026), o lo que dé la primera página.
+			if (Math.ceil(result.count / Math.max(result.rows, 10)) > SEARCH_MAX_PAGES) {
+				throw new Error(`info64: ${result.count} cambiados desde ${since}, más de los que se piden en una noche`)
+			}
+			found.push(...result.tournaments)
+			rows += result.rows
+			// El de la primera: los que cambian mientras se lee suben a la cabeza y lo aumentan.
+			if (page === 1) total = result.count
+			if (!result.next) {
+				if (rows < total) throw new Error(`info64: la búsqueda acaba en ${rows} de ${total}`)
+				return found
+			}
+			if (page === SEARCH_MAX_PAGES) throw new Error(`info64: la búsqueda no acaba en ${SEARCH_MAX_PAGES} páginas`)
+		}
+	}
 
-		const night = { ok: [] as string[], skipped: [] as string[], failed: [] as string[] }
+	/**
+	 * Lee esos torneos por la API, uno a uno y con pocos reintentos, mirando la
+	 * franja antes de cada uno. Para al salir de ella o tras MAX_FAILURES_IN_A_ROW
+	 * fallos seguidos (info64 no responde): los que quedan cuentan como fallidos,
+	 * también en la salud, porque esa noche no se leen, y vuelven a salir la
+	 * siguiente. `at` distingue los pasos de la franja.
+	 */
+	private async readTournaments(
+		step: WorkflowStep,
+		tournaments: ApiTournament[],
+		health: HealthCounts,
+		at: string
+	): Promise<DailyNight> {
+		const night: DailyNight = { ok: [], skipped: [], failed: [], general: false }
 		let failures = 0
-		for (const candidate of pending) {
-			const inHours = await step.do(`franja sin calendario ${candidate.key}`, async () => msUntilInfo64Hours(new Date()) === 0)
-			if (!inHours) break
-			const result = await this.syncCandidate(step, candidate, false, health, UNCALENDARED_STEP)
-			night[result].push(candidate.key)
-			failures = result === 'failed' ? failures + 1 : 0
-			if (failures === UNCALENDARED_MAX_FAILURES) {
-				console.warn(`[info64] sin calendario: ${failures} fallos seguidos, hasta ${candidate.key}; se para`)
+		for (const [i, t] of tournaments.entries()) {
+			const open = await step.do(`franja ${at} ${t.key}`, async () => msUntilInfo64Hours(new Date()) === 0)
+			if (!open || failures === MAX_FAILURES_IN_A_ROW) {
+				const why = open ? `${failures} fallos seguidos` : 'fuera de la franja'
+				console.warn(`[info64] ${at}: ${why}; ${tournaments.length - i} sin leer, para la noche siguiente`)
+				night.failed.push(...tournaments.slice(i).map((r) => r.key))
+				health.fallos += tournaments.length - i
 				break
 			}
+			const result = await this.syncApiCandidate(step, t, false, health, FEW_RETRIES_STEP)
+			night[result === 'ok' ? 'ok' : result === 'skipped' ? 'skipped' : 'failed'].push(t.key)
+			failures = result === 'failed' ? failures + 1 : 0
 		}
-		const read = night.ok.length + night.skipped.length + night.failed.length
-		// Cortada por los fallos seguidos sin leer ninguno bien, y con la ventana del
-		// calendario también fallando: es info64 o el parser, no esos torneos.
-		const general =
-			failures === UNCALENDARED_MAX_FAILURES &&
-			night.ok.length + night.skipped.length === 0 &&
-			calendar.ok === 0 &&
-			calendar.fallos > 0
-		const counted = general ? { ...night, failed: [] } : night
-		if (read > 0) await step.do('sin calendario apuntados', () => saveUncalendaredState(this.env.DB, counted))
+		// Parada por los fallos seguidos sin leer ninguno bien: es info64 o la API, no esos torneos.
+		night.general = failures === MAX_FAILURES_IN_A_ROW && night.ok.length + night.skipped.length === 0
+		return night
+	}
+
+	/**
+	 * Un torneo por la API: el torneo con sus participantes, la clasificación y las
+	 * partidas, cada cosa en su paso y con su pausa. Como syncCandidate: suma a
+	 * `health` lo que pase y dice si se ha guardado, si no se guarda (de menores
+	 * por el nombre o el rótulo) o si ha fallado; uno que falla no para los demás.
+	 * `config`, los reintentos de los pasos de info64.
+	 */
+	private async syncApiCandidate(
+		step: WorkflowStep,
+		t: ApiTournament,
+		replace: boolean,
+		health: HealthCounts,
+		config: WorkflowStepConfig = FETCH_STEP
+	): Promise<'ok' | 'skipped' | 'failed'> {
+		const db = this.env.DB
+		try {
+			const synced = await step.do(`torneo ${t.key}`, config, () => failFast(() => syncApiTournament(db, t)))
+			await step.sleep(`pausa torneo ${t.key}`, PAUSE)
+			if (!synced) return 'skipped'
+			const { tournament, standings } = synced
+			health.avisos += tournament.avisos ?? 0
+			// Después de los participantes: la de un torneo individual casa con ellos.
+			health.avisos += await this.apiStandingsStep(step, t, tournament.id, standings, config)
+			let summary = await step.do(`partidas ${t.key}`, config, () =>
+				failFast(() => syncApiGames(db, tournament, replace))
+			)
+			// Otro servidor: no hace falta la pausa de info64 antes de pedir a lichess.
+			if (summary.deferred) {
+				summary = await step.do(`lichess ${t.key}`, LICHESS_STEP, () => syncBroadcastGames(db, tournament, replace))
+			}
+			health.avisos += summary.avisos ?? 0
+			health.ok++
+			if (summary.games > 0) console.log(`[info64] ${t.key}: ${JSON.stringify(summary)}`)
+			await step.sleep(`pausa partidas ${t.key}`, PAUSE)
+			return 'ok'
+		} catch (error) {
+			health.fallos++
+			console.warn(`[info64] ${t.key}: ${String(error)}`)
+			await step.sleep(`pausa partidas ${t.key}`, PAUSE)
+			return 'failed'
+		}
+	}
+
+	/**
+	 * La clasificación leída con los participantes, en su paso, con tras qué ronda
+	 * va (syncApiStandings). Devuelve los avisos, como standingsStep: uno si falla
+	 * o si una guarda no la deja guardar. Ni lo uno ni lo otro impide leer las partidas.
+	 */
+	private async apiStandingsStep(
+		step: WorkflowStep,
+		t: ApiTournament,
+		tournamentId: number,
+		standings: StandingsPage,
+		config: WorkflowStepConfig
+	): Promise<number> {
+		let avisos = 0
+		try {
+			const saved = await step.do(`clasificación ${t.key}`, config, () =>
+				failFast(() => syncApiStandings(this.env.DB, t, tournamentId, standings))
+			)
+			avisos = Number(!saved)
+		} catch (error) {
+			avisos = 1
+			console.warn(`[info64] clasificación de ${t.key}: ${String(error)}`)
+		}
+		// Sólo pide algo un individual con puntos (las rondas que mira).
+		if (t.type === 'individual' && hasPoints(standings)) await step.sleep(`pausa clasificación ${t.key}`, PAUSE)
+		return avisos
+	}
+
+	/**
+	 * Las partidas de lichess de los torneos abiertos que no se han leído esta
+	 * noche (selectOpenBroadcasts), sin pedir nada a info64: subir partidas a
+	 * lichess no mueve su last_update. Cada una en su paso, como las demás de
+	 * lichess. Cuentan en `health`. Devuelve cuántos ha leído.
+	 */
+	private async syncOpenBroadcasts(
+		step: WorkflowStep,
+		ctx: DailyContext,
+		readTonight: Set<string>,
+		health: HealthCounts
+	): Promise<number> {
+		const db = this.env.DB
+		const open = await step.do('abiertos con lichess', async () => {
+			const { today } = ctx
+			const stored = await loadOpenBroadcastTournaments(
+				db,
+				addDays(today, -RECHECK_DAYS),
+				addDays(today, -OPEN_WINDOW_DAYS),
+				today
+			)
+			const selected = selectOpenBroadcasts(stored, readTonight, ctx, RECHECK_DAYS)
+			return Promise.all(
+				selected.map(async (t): Promise<SyncedTournament> => {
+					const linked = await loadLinkedBroadcasts(db, t.id)
+					const own = t.gamesSourceUrl ? [t.gamesSourceUrl] : []
+					const { id, key, name, city, startDate, timeControl } = t
+					// Sin participants: se cruzan con los guardados (participantsOf).
+					return { id, key, name, city, startDate, timeControl, players: 0, broadcasts: [...new Set([...own, ...linked])] }
+				})
+			)
+		})
+		console.log(`[info64] diaria: ${open.length} abiertos con las partidas de lichess`)
+		let read = 0
+		for (const tournament of open) {
+			try {
+				const summary = await step.do(`lichess abierto ${tournament.key}`, LICHESS_STEP, () =>
+					syncBroadcastGames(db, tournament, false)
+				)
+				health.avisos += summary.avisos ?? 0
+				health.ok++
+				read++
+			} catch (error) {
+				health.fallos++
+				console.warn(`[info64] lichess de ${tournament.key}: ${String(error)}`)
+			}
+			await step.sleep(`pausa lichess abierto ${tournament.key}`, LICHESS_PAUSE)
+		}
 		return read
 	}
 
 	/**
-	 * La lista de la API, página a página, con sólo los torneos que pueden leerse
-	 * (uncalendaredCandidates), una vez cada uno. Cada página empieza donde acaba
-	 * la anterior: si la API da menos de las pedidas, no se salta ninguno. Lanza si
-	 * falla una página tras sus reintentos o si no acaba en API_MAX_PAGES.
+	 * La lista entera (diaria.ts): cada página, en su paso, refresca lo guardado
+	 * que ha cambiado (listingUpdate) y apunta los que la ingesta leería y no están
+	 * guardados; luego lee hasta MISSING_PER_WEEK de éstos, los más recientes
+	 * primero. Suma a `list` la lista y los que lee. Devuelve cuántos ha leído bien.
 	 */
-	private async listApiTournaments(step: WorkflowStep, today: string): Promise<EventTournament[]> {
-		const found = new Map<string, EventTournament>()
-		let offset = 0
-		for (let page = 0; page < API_MAX_PAGES; page++) {
-			const from = offset
-			const result = await step.do(`api ${from}`, UNCALENDARED_STEP, () =>
-				failFast(async () => {
-					const list = parseApiTournaments(await fetchText(apiTournamentsUrl(from), API_HEADERS))
-					return { count: list.count, rows: list.rows, candidates: uncalendaredCandidates(list.tournaments, today) }
-				})
-			)
-			for (const candidate of result.candidates) if (!found.has(candidate.key)) found.set(candidate.key, candidate)
-			await step.sleep(`pausa api ${from}`, PAUSE)
-			offset += result.rows
-			if (offset >= result.count) return [...found.values()]
-			if (result.rows === 0) throw new Error(`info64: la lista de la API se acaba en ${offset} de ${result.count}`)
+	private async syncWeekly(
+		step: WorkflowStep,
+		ctx: DailyContext,
+		readTonight: Set<string>,
+		list: HealthCounts
+	): Promise<number> {
+		const db = this.env.DB
+		const open = await step.do('franja semanal', async () => msUntilInfo64Hours(new Date()) === 0)
+		if (!open) {
+			list.fallos++
+			console.warn('[info64] semanal: fuera de la franja; la lista entera, la semana siguiente o a mano')
+			return 0
 		}
-		throw new Error(`info64: la lista de la API no acaba en ${API_MAX_PAGES} páginas`)
+		const missing: ApiTournament[] = []
+		let refreshed = 0
+		// El último de una página sale también en la siguiente si uno cambia mientras se lee.
+		const seen = new Set<string>()
+		try {
+			let offset = 0
+			for (let page = 0; ; page++) {
+				if (page === API_MAX_PAGES) throw new Error(`la lista no acaba en ${API_MAX_PAGES} páginas`)
+				const from = offset
+				// La D1, en el mismo paso: en otro, éste tendría que devolver la página
+				// entera (casi 1 MB, al borde del tope de un paso). Si falla, se repite todo.
+				const result = await step.do(`semanal ${from}`, FEW_RETRIES_STEP, () =>
+					failFast(async () => {
+						const listed = parseApiTournaments(await fetchText(apiTournamentsUrl(from), API_HEADERS))
+						const rows = listed.tournaments.filter((t) => !seen.has(t.key))
+						const stored = await loadStoredListings(
+							db,
+							rows.map((t) => t.key)
+						)
+						const byKey = new Map(stored.map((s) => [s.key, s]))
+						const syncedAt = new Date().toISOString()
+						let updated = 0
+						for (const t of rows) {
+							const saved = byKey.get(t.key)
+							const input = saved && !ctx.excluded.has(t.key) ? listingUpdate(t, saved, syncedAt) : null
+							if (!input) continue
+							await upsertTournament(db, input)
+							// Si ahora lo parece, por el nombre, la ciudad o el rótulo, se apunta para revisarlo.
+							const name = sensitiveName(t.name, t.city, ownLabel(t.related, t.key))
+							if (name) await proposeSensitive(db, [{ source: SOURCE, key: t.key, name }])
+							updated++
+						}
+						const notStored = missingTournaments(rows, new Set(byKey.keys()), readTonight, ctx)
+						return {
+							count: listed.count,
+							rows: listed.rows,
+							keys: rows.map((t) => t.key),
+							updated,
+							missing: selectMissing(notStored, MISSING_PER_WEEK)
+						}
+					})
+				)
+				await step.sleep(`pausa semanal ${from}`, PAUSE)
+				for (const key of result.keys) seen.add(key)
+				refreshed += result.updated
+				missing.push(...result.missing)
+				offset += result.rows
+				if (offset >= result.count) break
+				if (result.rows === 0) throw new Error(`la lista se acaba en ${offset} de ${result.count}`)
+			}
+			list.ok++
+		} catch (error) {
+			list.fallos++
+			console.warn(`[info64] semanal: la lista entera falla: ${String(error)}`)
+		}
+		const selected = selectMissing(missing, MISSING_PER_WEEK)
+		console.log(`[info64] semanal: ${refreshed} guardados al día, ${missing.length} sin guardar, ${selected.length} para leer`)
+		return (await this.readTournaments(step, selected, list, 'semanal')).ok.length
+	}
+
+	/**
+	 * Los torneos de keys, por la API: el detalle de cada uno y, después, como uno
+	 * de la diaria (syncApiCandidate), aunque ya esté cerrado. Los sensibles, los de
+	 * menores por el slug y los de las listas a mano no se piden. Devuelve cuántos
+	 * había para leer y la salud de la pasada.
+	 */
+	private async syncKeys(
+		keys: string[],
+		replace: boolean,
+		step: WorkflowStep
+	): Promise<{ pending: number; health: HealthCounts }> {
+		const pending = await step.do('pendientes', async () => {
+			const excluded = await loadExcluded(this.env.DB, SOURCE)
+			return keys
+				.map((k) => keyToCandidate(k).key)
+				.filter(
+					(key) => !excluded.has(key) && !isMinorsTournament(key) && !isListedMinors(SOURCE, key) && !isListedCopy(key)
+				)
+		})
+		const health = { ok: 0, fallos: 0, avisos: 0 }
+		for (const key of pending) {
+			let t: ApiTournament
+			try {
+				t = await step.do(`detalle ${key}`, FETCH_STEP, () => failFast(() => fetchApiTournament(key)))
+			} catch (error) {
+				health.fallos++
+				console.warn(`[info64] detalle de ${key}: ${String(error)}`)
+				await step.sleep(`pausa detalle ${key}`, PAUSE)
+				continue
+			}
+			await step.sleep(`pausa detalle ${key}`, PAUSE)
+			await this.syncApiCandidate(step, t, replace, health)
+		}
+		return { pending: pending.length, health }
 	}
 
 	/**
 	 * Emparejamientos de la próxima ronda de los torneos individuales que juegan
-	 * en los próximos PAIRINGS_DAYS días. Devuelve cuántos torneos nuevos ha
-	 * guardado (los que aún no han empezado) y la salud de la pasada.
+	 * en los próximos PAIRINGS_DAYS días: cuáles, por el calendario (/events.json),
+	 * que no depende de que cambie su last_update; las mesas, por la API. Uno aún
+	 * sin guardar se guarda antes, con los datos de la búsqueda de esta noche
+	 * (`rows`) o con su detalle. Devuelve cuántos torneos nuevos ha guardado (los
+	 * que aún no han empezado) y la salud de la pasada.
 	 */
 	private async syncUpcomingRounds(
 		params: Info64SyncParams,
-		step: WorkflowStep
+		step: WorkflowStep,
+		rows = new Map<string, ApiTournament>()
 	): Promise<{ added: number; health: HealthCounts }> {
 		const { now, rounds } = await step.do('próximas rondas', FETCH_STEP, () => listUpcomingRounds(new Date()))
 		const keys = params.keys?.map((k) => keyToCandidate(k).key)
@@ -640,24 +942,31 @@ export class Info64SyncWorkflow extends WorkflowEntrypoint<Env, Info64SyncParams
 				let id = ids[round.key]
 				if (id === undefined) {
 					// Aún sin empezar: hace falta su ranking inicial para saber quién es quién.
-					const candidate = { ...keyToCandidate(round.key), name: round.name }
-					const tournament = await step.do(`torneo próximo ${round.key}`, FETCH_STEP, () =>
-						failFast(() => syncTournament(this.env.DB, candidate))
+					const listed = rows.get(round.key)
+					const t =
+						listed ??
+						(await step.do(`detalle próximo ${round.key}`, FETCH_STEP, () =>
+							failFast(() => fetchApiTournament(round.key))
+						))
+					if (!listed) await step.sleep(`pausa detalle próximo ${round.key}`, PAUSE)
+					const synced = await step.do(`torneo próximo ${round.key}`, FETCH_STEP, () =>
+						failFast(() => syncApiTournament(this.env.DB, t))
 					)
 					await step.sleep(`pausa torneo próximo ${round.key}`, PAUSE)
-					if (!tournament) continue
-					id = tournament.id
+					if (!synced) continue
+					id = synced.tournament.id
 					added++
-					health.avisos += tournament.avisos ?? 0
+					health.avisos += synced.tournament.avisos ?? 0
 				}
 				const tournamentId = id
 				const saved = await step.do(`emparejamientos ${round.key}`, FETCH_STEP, () =>
-					failFast(() => syncPairings(this.env.DB, tournamentId, round, now))
+					failFast(() => syncApiPairings(this.env.DB, tournamentId, round, now))
 				)
 				health.ok++
 				if (saved.pairings) console.log(`[info64] ${round.key}: ${JSON.stringify(saved)}`)
-				// La clasificación de antes de esta ronda, para prepararla. La diaria
-				// ('also') no la pide: ya la ha leído en la ventana, con el torneo en curso.
+				// La clasificación de antes de esta ronda, para prepararla (por la página,
+				// como las demás pasadas de sólo la clasificación). La diaria no la pide: la
+				// lee con el torneo cuando cambia, al publicarse los resultados.
 				if (params.pairings === 'only' && round.round > 1 && ids[round.key] !== undefined) standings = tournamentId
 			} catch (error) {
 				health.fallos++
@@ -751,7 +1060,7 @@ export class Info64SyncWorkflow extends WorkflowEntrypoint<Env, Info64SyncParams
 	 * Ensayo de la API (api: 'ensayo'): la lista entera frente a lo guardado y una
 	 * muestra de los cambiados hace menos, leída por la API y por las páginas. No
 	 * escribe nada, ni la salud. Mira la franja antes de cada página de la lista y
-	 * de cada torneo y se para al salir de ella o tras UNCALENDARED_MAX_FAILURES
+	 * de cada torneo y se para al salir de ella o tras MAX_FAILURES_IN_A_ROW
 	 * torneos fallidos seguidos (info64 no responde); uno que falla no para los demás.
 	 */
 	private async rehearseApi(step: WorkflowStep, size: number): Promise<ApiRehearsal> {
@@ -761,11 +1070,11 @@ export class Info64SyncWorkflow extends WorkflowEntrypoint<Env, Info64SyncParams
 			today: isoDate(new Date()),
 			// La de las huellas de los nombres (ensayo.ts): la misma en todos los pasos de la instancia.
 			salt: crypto.randomUUID(),
-			// Como la diaria: ni los excluidos ni los que ya descartó por su página.
-			excluded: [...(await loadExcluded(db, SOURCE)), ...(await loadUncalendaredState(db)).descartados]
+			// Como la diaria: ni los excluidos ni los que la del calendario descartó por su página.
+			excluded: [...(await loadExcluded(db, SOURCE)), ...(await loadDiscardedTournaments(db))]
 		}))
 		const { today, salt } = start
-		const ctx = { excluded: new Set(start.excluded), today, from: UNCALENDARED_FROM }
+		const ctx: DailyContext = { excluded: new Set(start.excluded), today }
 		const open = (at: string) => step.do(`ensayo franja ${at}`, async () => msUntilAfterDaily(new Date()) === 0)
 
 		let sample: ApiTournament[] = []
@@ -829,7 +1138,7 @@ export class Info64SyncWorkflow extends WorkflowEntrypoint<Env, Info64SyncParams
 			} catch (error) {
 				report.muestra.fallidos.push(t.key)
 				console.warn(`[info64] ensayo de la API, ${t.key}: ${String(error)}`)
-				if (++failures === UNCALENDARED_MAX_FAILURES) {
+				if (++failures === MAX_FAILURES_IN_A_ROW) {
 					report.parada = 'fallos'
 					break
 				}
@@ -851,7 +1160,7 @@ export class Info64SyncWorkflow extends WorkflowEntrypoint<Env, Info64SyncParams
 		fn: () => Promise<T>
 	): Promise<T> {
 		try {
-			return await step.do(`ensayo ${name}`, UNCALENDARED_STEP, () => failFast(fn))
+			return await step.do(`ensayo ${name}`, FEW_RETRIES_STEP, () => failFast(fn))
 		} finally {
 			await step.sleep(`pausa ensayo ${name}`, PAUSE)
 		}
@@ -878,7 +1187,7 @@ export class Info64SyncWorkflow extends WorkflowEntrypoint<Env, Info64SyncParams
 		const games = await read('partidas', () => readGamesPage(t.key))
 		const participants = await read('api participantes', () => readApiParticipants(t.key, salt))
 		const apiGames = await read('api partidas', () => readApiGames(t.key))
-		const played = team ? null : await read('api rondas', () => readApiPlayedRound(t.key))
+		const played = team ? null : await read('api rondas', () => readApiPlayedRound(t, participants.standings, today))
 		const n = team ? null : roundToCompare(t, today)
 		const round = n === null ? null : await read(`ronda ${n}`, () => readRoundPage(t.key, n, salt))
 		const apiRound = n === null ? null : await read(`api ronda ${n}`, () => readApiRound(t.key, n, salt))
@@ -993,17 +1302,16 @@ async function failFast<T>(fn: () => Promise<T>): Promise<T> {
 }
 
 /**
- * Lee la página de la ronda y guarda sus emparejamientos (ninguno si aún no está
+ * Lee la ronda por la API y guarda sus emparejamientos (ninguno si aún no está
  * emparejada). `now` es la hora de la pasada, la misma de deletePastPairings.
  */
-async function syncPairings(
+async function syncApiPairings(
 	db: D1Database,
 	tournamentId: number,
 	upcoming: UpcomingRound,
 	now: string
 ): Promise<{ round: number; pairings: number }> {
-	const page = await parseRoundPage(await fetchText(`${INFO64_URL}/${upcoming.key}/${upcoming.round}`))
-	if (!page) throw new PageFormatError(`info64: la página de la ronda ${upcoming.round} no tiene la forma esperada`)
+	const page = parseApiRound(await fetchText(apiRoundUrl(upcoming.key, upcoming.round), API_HEADERS))
 	await replacePairings(db, tournamentId, page.round, page.startsAt ?? upcoming.startsAt, page.pairings, now)
 	return { round: page.round, pairings: page.pairings.length }
 }
@@ -1070,40 +1378,6 @@ export function selectPending(
 }
 
 /**
- * De una página de la lista de la API, los torneos que la diaria puede leer: con
- * fecha, desde UNCALENDARED_FROM y ya empezados; ni de menores por el nombre y la
- * fecha ni de las listas a mano, como los del calendario. Los sensibles y los
- * descartados se quitan después, con la base (syncUncalendared).
- */
-export function uncalendaredCandidates(tournaments: ApiTournament[], today: string): EventTournament[] {
-	return tournaments.flatMap((t): EventTournament[] => {
-		const start = t.startDate
-		if (!start || start < UNCALENDARED_FROM || start > today) return []
-		if (isMinorsTournament(t.name, start) || isListedMinors(SOURCE, t.key) || isListedCopy(t.key)) return []
-		return [{ key: t.key, type: t.type, name: t.name, firstRound: start, lastRound: t.endDate ?? start }]
-	})
-}
-
-/**
- * Cuáles leer esta noche: los que no están guardados o siguen abiertos
- * (selectPending), los más recientes primero, como mucho `limit`. Un guardado
- * sin fecha de fin en la D1 toma la de la API: si no, contaría como abierto y se
- * pediría todas las noches.
- */
-export function selectUncalendared(
-	candidates: EventTournament[],
-	checked: CheckedTournament[],
-	today: string,
-	limit: number
-): EventTournament[] {
-	const ends = new Map(candidates.map((c) => [c.key, c.lastRound]))
-	const withEnd = checked.map((c) => ({ ...c, endDate: c.endDate ?? ends.get(c.key) ?? null }))
-	return selectPending(candidates, withEnd, today, false)
-		.sort((a, b) => b.firstRound.localeCompare(a.firstRound) || a.key.localeCompare(b.key))
-		.slice(0, limit)
-}
-
-/**
  * Lee la página del torneo y guarda el torneo y sus participantes. Null si,
  * por el nombre y la fecha de la página, es de menores: con keys sólo se sabía
  * el slug, sin fecha, y el calendario quita el último paréntesis del título,
@@ -1159,6 +1433,89 @@ async function syncTournament(db: D1Database, candidate: EventTournament): Promi
 	}
 }
 
+/** Lo que guarda el paso «torneo» de la API: el torneo y la clasificación que llega con los participantes. */
+interface ApiSynced {
+	tournament: SyncedTournament
+	/** Sin la ronda: la pone el paso de la clasificación (syncApiStandings). */
+	standings: StandingsPage
+}
+
+/**
+ * Guarda un torneo de la API con sus participantes (/players, o /teams con las
+ * plantillas), pedidos antes de guardar nada: si la API falla, no queda un torneo
+ * sin participantes. Null si es de menores por el nombre o el rótulo de su
+ * pestaña, con su fecha. Devuelve también la clasificación, que viene en la misma
+ * respuesta y se guarda en su paso, tras los participantes.
+ */
+async function syncApiTournament(db: D1Database, t: ApiTournament): Promise<ApiSynced | null> {
+	const label = ownLabel(t.related, t.key)
+	if (isMinorsTournament(t.name, t.startDate) || isMinorsTournament(label, t.startDate)) {
+		console.log(`[info64] ${t.key}: de menores por el nombre o el rótulo; no se guarda`)
+		return null
+	}
+	const { players, standings } = await fetchApiParticipants(t.key)
+	const id = await upsertTournament(db, tournamentInput(t, new Date().toISOString()))
+	// Si lo parece, por el nombre, la ciudad o el rótulo, se apunta para revisarlo;
+	// hasta entonces se guarda como los demás.
+	const name = sensitiveName(t.name, t.city, label)
+	if (name) await proposeSensitive(db, [{ source: SOURCE, key: t.key, name }])
+	const kept = !(await replaceParticipations(db, id, players))
+	if (kept) console.warn(`[info64] ${t.key}: la API no trae participantes; se conservan los guardados`)
+	// Lo guardado, no lo de la API: un dato que la API no trae (el ritmo de los de
+	// equipos) se conserva, y lo necesita el cruce de las partidas.
+	const context = await loadTournamentContext(db, id)
+	// Detrás de las que cita info64 en la API, las que ha encontrado la pasada de
+	// lichess y la de las partidas guardadas, que info64 puede citar sólo en su
+	// texto libre: lo que la API no trae no se pierde.
+	const linked = await loadLinkedBroadcasts(db, id)
+	const stored = await loadGamesBroadcast(db, id)
+	return {
+		tournament: {
+			id,
+			key: t.key,
+			name: context?.name ?? t.name,
+			city: context?.city ?? t.city,
+			startDate: context?.startDate ?? t.startDate,
+			timeControl: context?.timeControl ?? t.timeControl,
+			players: players.length,
+			broadcasts: [...new Set([...t.broadcasts, ...linked, ...(stored ? [stored] : [])])],
+			// Con los guardados conservados, las partidas se cruzan con ellos.
+			participants: kept ? undefined : players.map(toParticipant),
+			avisos: Number(kept)
+		},
+		standings
+	}
+}
+
+function hasPoints(standings: StandingsPage): boolean {
+	return standings.rows.some((r) => r.points > 0)
+}
+
+/**
+ * Guarda la clasificación leída con los participantes, con tras qué ronda va: en
+ * un individual con puntos, la primera de roundsToCheck con algún resultado (una
+ * petición por ronda mirada) y, si no se sabe (la API no da el calendario o
+ * ninguna tiene resultado), la guardada; en los de equipos, ninguna, como en la
+ * página. Las rondas del torneo, las de la API. Devuelve false si una guarda de
+ * replaceStandings no la ha dejado guardar.
+ */
+async function syncApiStandings(
+	db: D1Database,
+	t: ApiTournament,
+	tournamentId: number,
+	standings: StandingsPage
+): Promise<boolean> {
+	// Las fechas del calendario son de España.
+	const today = madridDateTime(new Date()).slice(0, 10)
+	const asks = t.type === 'individual' && hasPoints(standings)
+	const round = asks
+		? ((await fetchPlayedRound(t.key, roundsToCheck(t, today))) ?? (await loadStandingsRound(db, tournamentId)))
+		: null
+	const saved = await replaceStandings(db, tournamentId, t.type, { ...standings, round, rounds: t.roundCount })
+	if (!saved) console.warn(`[info64] ${t.key}: la clasificación no casa con los participantes o no trae puntos; se conserva`)
+	return saved
+}
+
 /** Plantillas de un torneo por equipos (/listing). Sin esa página, sin plantilla. */
 async function syncTeamRoster(
 	db: D1Database,
@@ -1212,7 +1569,25 @@ async function storeGames(
 const NO_GAMES: GamesSummary = { games: 0, identified: 0, illegal: 0, source: null }
 
 async function syncGames(db: D1Database, tournament: SyncedTournament, replace: boolean): Promise<GamesSummary> {
-	const pgn = await parseGamesPage(await fetchText(`${INFO64_URL}/${tournament.key}/games`))
+	return storeInfo64Games(db, tournament, await parseGamesPage(await fetchText(`${INFO64_URL}/${tournament.key}/games`)), replace)
+}
+
+/** Las partidas por la API (/games): el mismo PGN que la página. */
+async function syncApiGames(db: D1Database, tournament: SyncedTournament, replace: boolean): Promise<GamesSummary> {
+	const pgn = parseApiGames(await fetchText(apiGamesUrl(tournament.key), API_HEADERS))
+	return storeInfo64Games(db, tournament, pgn, replace)
+}
+
+/**
+ * Guarda el PGN de info64 (null sin partidas). Sin partidas pero con
+ * retransmisión, las deja para el paso de lichess (`deferred`).
+ */
+async function storeInfo64Games(
+	db: D1Database,
+	tournament: SyncedTournament,
+	pgn: string | null,
+	replace: boolean
+): Promise<GamesSummary> {
 	const parsed = pgn ? parseGames(pgn) : []
 	// Una llave sin cerrar en un comentario se traga el resto del texto: chessops
 	// no lanza y lee menos partidas de las que hay. Mejor no guardar nada.

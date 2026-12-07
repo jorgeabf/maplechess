@@ -3,6 +3,7 @@
 //
 //   POST /api/admin/sync  {"workflow":"info64","params":{"from":"2025-12-01","to":"2025-12-31"}}
 //   POST /api/admin/sync  {"workflow":"info64","params":{"from":"","to":"","keys":["ce-individual-absoluto-2025"]}}
+//   POST /api/admin/sync  {"workflow":"info64","params":{"from":"","to":"","diaria":true}}
 //   POST /api/admin/sync  {"workflow":"info64","params":{"from":"","to":"","pairings":"only"}}
 //   POST /api/admin/sync  {"workflow":"info64","params":{"from":"2014-01-01","to":"2014-01-31","standings":"only","chain":{"until":"2026-10-23","months":1}}}
 //   POST /api/admin/sync  {"workflow":"info64","params":{"from":"2024-01-01","to":"2024-01-31","groups":"only","chain":{"until":"2026-11-07","months":1}}}
@@ -54,9 +55,11 @@ export const POST: APIRoute = async ({ request }) => {
 	const params = body.params ?? {}
 	// Las ventanas de info64 llevan id predecible: relanzar la misma no la duplica.
 	// El ensayo, uno por noche: dos a la vez pedirían a info64 más de una vez por segundo.
+	// La diaria a mano no es una ventana: lleva un id cualquiera, como la de keys.
 	const info64 = body.workflow === 'info64'
 	const windowed =
 		info64 &&
+		!params.diaria &&
 		!params.keys &&
 		params.pairings !== 'only' &&
 		typeof params.from === 'string' &&
