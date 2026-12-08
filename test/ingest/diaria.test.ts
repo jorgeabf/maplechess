@@ -141,7 +141,7 @@ describe('nextDailyState', () => {
 })
 
 describe('selectChanged', () => {
-	it('los empezados desde 2014, sin excluidos, de menores ni de las listas a mano, una vez cada uno', () => {
+	it('los empezados desde 2014, sin excluidos, de menores, de prueba ni de las listas a mano, una vez cada uno', () => {
 		const rows = [
 			t('abierto'),
 			t('futuro', { startDate: '2026-12-20' }),
@@ -157,6 +157,8 @@ describe('selectChanged', () => {
 				]
 			}),
 			t('torneo-infantil-de-navarres'),
+			// De prueba: el nombre que pone Vega por defecto.
+			t('mytournament-1-1', { name: 'myTournament' }),
 			t('abierto', { name: 'Repetido en otra página' })
 		]
 		expect(selectChanged(rows, ctx(['excluido'])).map((r) => [r.key, r.name])).toEqual([['abierto', 'abierto']])
@@ -226,8 +228,9 @@ describe('selectOpenBroadcasts', () => {
 			open('sin-fin', { endDate: null }),
 			open('leido'),
 			open('excluido'),
-			// De menores por el nombre, aún guardado (sin reprocesar).
-			open('sub-12', { name: 'Campeonato Sub 12 Inventado' })
+			// De menores o de prueba por el nombre, aún guardados (sin reprocesar).
+			open('sub-12', { name: 'Campeonato Sub 12 Inventado' }),
+			open('mytournament-1', { name: 'myTournament' })
 		]
 		expect(selectOpenBroadcasts(list, new Set(['leido']), ctx(['excluido']), 14).map((o) => o.key)).toEqual([
 			'abierto',
