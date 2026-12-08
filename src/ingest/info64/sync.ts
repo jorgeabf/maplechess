@@ -48,6 +48,7 @@ import {
 	type GamesSource
 } from '../repo'
 import { isListedMinors, isMinorsTournament } from '../menores'
+import { isTestTournament } from '../pruebas'
 import { isListedCopy } from '../repetidos'
 import { sensitiveName } from '../sensibles'
 import {
@@ -459,14 +460,16 @@ export class Info64SyncWorkflow extends WorkflowEntrypoint<Env, Info64SyncParams
 			: await step.do('calendario', FETCH_STEP, () => listTournaments(params.from, params.to))
 
 		const pending = await step.do('pendientes', async () => {
-			// Los sensibles (torneos_sensibles), los de menores y los que repiten
-			// las partidas de otro (repetidos.ts) no se leen ni a mano. Con keys,
-			// el nombre es el slug, que lleva las mismas palabras.
+			// Los sensibles (torneos_sensibles), los de menores, los de prueba
+			// (pruebas.ts) y los que repiten las partidas de otro (repetidos.ts) no se
+			// leen ni a mano. Por el nombre del calendario: el de la página se mira otra
+			// vez al leerla (syncTournament).
 			const excluded = await loadExcluded(this.env.DB, SOURCE)
 			const allowed = candidates.filter(
 				(c) =>
 					!excluded.has(c.key) &&
 					!isMinorsTournament(c.name, c.firstRound) &&
+					!isTestTournament(c.name) &&
 					!isListedMinors(SOURCE, c.key) &&
 					!isListedCopy(c.key)
 			)
@@ -488,8 +491,8 @@ export class Info64SyncWorkflow extends WorkflowEntrypoint<Env, Info64SyncParams
 	/**
 	 * Un torneo: su página, la plantilla si es por equipos, la clasificación y las
 	 * partidas, cada cosa en su paso y con su pausa. Suma a `health` lo que pase y
-	 * dice si se ha guardado, si no se guarda (de menores por su página) o si ha
-	 * fallado. Un torneo que falla tras sus reintentos no para los demás, ni los
+	 * dice si se ha guardado, si no se guarda (de menores o de prueba por su página)
+	 * o si ha fallado. Un torneo que falla tras sus reintentos no para los demás, ni los
 	 * emparejamientos y los totales de después. Sin games_checked_at, se vuelve a
 	 * intentar al día siguiente. `config`, los reintentos de los pasos de info64.
 	 */
@@ -668,7 +671,8 @@ export class Info64SyncWorkflow extends WorkflowEntrypoint<Env, Info64SyncParams
 	 * Un torneo por la API: el torneo con sus participantes, la clasificación y las
 	 * partidas, cada cosa en su paso y con su pausa. Como syncCandidate: suma a
 	 * `health` lo que pase y dice si se ha guardado, si no se guarda (de menores
-	 * por el nombre o el rótulo) o si ha fallado; uno que falla no para los demás.
+	 * por el nombre o el rótulo, o de prueba) o si ha fallado; uno que falla no
+	 * para los demás.
 	 * `config`, los reintentos de los pasos de info64.
 	 */
 	private async syncApiCandidate(
@@ -921,6 +925,7 @@ export class Info64SyncWorkflow extends WorkflowEntrypoint<Env, Info64SyncParams
 				(!keys || keys.includes(r.key)) &&
 				!excluded.includes(r.key) &&
 				!isMinorsTournament(r.name, r.startsAt) &&
+				!isTestTournament(r.name) &&
 				!isListedMinors(SOURCE, r.key) &&
 				!isListedCopy(r.key)
 		)
@@ -981,9 +986,9 @@ export class Info64SyncWorkflow extends WorkflowEntrypoint<Env, Info64SyncParams
 
 	/**
 	 * Los torneos guardados de una pasada que no pide el calendario: los de keys o
-	 * los que empiezan en la ventana. Uno sensible, de menores o repetido aún
-	 * guardado (sin reprocesar) no se lee. El de menores, por la lista o por su
-	 * nombre y su fecha o, con keys, por el slug.
+	 * los que empiezan en la ventana. Uno sensible, de menores, de prueba o repetido
+	 * aún guardado (sin reprocesar) no se lee. El de menores, por la lista o por su
+	 * nombre y su fecha o, con keys, por el slug; el de prueba, por su nombre.
 	 */
 	private async storedTournaments(params: Info64SyncParams): Promise<StoredTournament[]> {
 		const excluded = await loadExcluded(this.env.DB, SOURCE)
@@ -992,7 +997,7 @@ export class Info64SyncWorkflow extends WorkflowEntrypoint<Env, Info64SyncParams
 		if (!params.keys) {
 			const stored = await loadTournamentsStarting(this.env.DB, SOURCE, params.from, params.to, isoDate(new Date()))
 			return stored
-				.filter((t) => !listed(t.key) && !isMinorsTournament(t.name, t.startDate))
+				.filter((t) => !listed(t.key) && !isMinorsTournament(t.name, t.startDate) && !isTestTournament(t.name))
 				.map(({ key, id, type, hasGroup }) => ({ key, id, type, hasGroup: Boolean(hasGroup) }))
 		}
 		const candidates = params.keys.map(keyToCandidate).filter((c) => !skipped(c.key))
@@ -1378,8 +1383,9 @@ export function selectPending(
 }
 
 /**
- * Lee la página del torneo y guarda el torneo y sus participantes. Null si,
- * por el nombre y la fecha de la página, es de menores: con keys sólo se sabía
+ * Lee la página del torneo y guarda el torneo y sus participantes. Null si es de
+ * prueba por el nombre de la página (pruebas.ts) o si, por ese nombre y la
+ * fecha, es de menores: con keys sólo se sabía
  * el slug, sin fecha, y el calendario quita el último paréntesis del título,
  * que puede ser el de los años de nacimiento («Cat. A (2019-2018-2017)»).
  * También si lo dice el rótulo de su pestaña en el grupo, que es otro nombre
@@ -1392,6 +1398,10 @@ async function syncTournament(db: D1Database, candidate: EventTournament): Promi
 	const label = ownLabel(page.related, candidate.key)
 	if (isMinorsTournament(page.name, startDate) || isMinorsTournament(label, startDate)) {
 		console.log(`[info64] ${candidate.key}: de menores por su página; no se guarda`)
+		return null
+	}
+	if (isTestTournament(page.name)) {
+		console.log(`[info64] ${candidate.key}: de prueba por su página; no se guarda`)
 		return null
 	}
 	const id = await upsertTournament(db, {
@@ -1444,13 +1454,17 @@ interface ApiSynced {
  * Guarda un torneo de la API con sus participantes (/players, o /teams con las
  * plantillas), pedidos antes de guardar nada: si la API falla, no queda un torneo
  * sin participantes. Null si es de menores por el nombre o el rótulo de su
- * pestaña, con su fecha. Devuelve también la clasificación, que viene en la misma
+ * pestaña, con su fecha, o de prueba por el nombre (pruebas.ts). Devuelve también la clasificación, que viene en la misma
  * respuesta y se guarda en su paso, tras los participantes.
  */
 async function syncApiTournament(db: D1Database, t: ApiTournament): Promise<ApiSynced | null> {
 	const label = ownLabel(t.related, t.key)
 	if (isMinorsTournament(t.name, t.startDate) || isMinorsTournament(label, t.startDate)) {
 		console.log(`[info64] ${t.key}: de menores por el nombre o el rótulo; no se guarda`)
+		return null
+	}
+	if (isTestTournament(t.name)) {
+		console.log(`[info64] ${t.key}: de prueba por el nombre; no se guarda`)
 		return null
 	}
 	const { players, standings } = await fetchApiParticipants(t.key)

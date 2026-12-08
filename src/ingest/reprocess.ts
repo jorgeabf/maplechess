@@ -14,8 +14,9 @@
 // (columnas y cabeceras del PGN), de los participantes y de los emparejamientos,
 // y anonimiza a los retirados (tabla retiradas). Oculta el sexo y el año de
 // quien lo ha pedido (tabla ocultaciones), también el del nombre. Y borra los
-// torneos sensibles (tabla torneos_sensibles), los de menores (menores.ts) y
-// los que repiten las partidas de otro (repetidos.ts), que no se guardan.
+// torneos sensibles (tabla torneos_sensibles), los de menores (menores.ts), los
+// de prueba (pruebas.ts) y los que repiten las partidas de otro (repetidos.ts),
+// que no se guardan.
 // Vuelve a decidir dónde se juega cada torneo (lugares.ts).
 // Quita los FIDE ID inverosímiles (plausibleFideId, rating.ts): de los
 // participantes, de las partidas (columnas y cabeceras del PGN) y de los
@@ -30,6 +31,7 @@
 //   wrangler workflows trigger games-reprocess '{"sensibles":true}'    (sólo los torneos sensibles)
 //   wrangler workflows trigger games-reprocess '{"menores":true}'      (sólo los torneos de menores)
 //   wrangler workflows trigger games-reprocess '{"repetidos":true}'    (sólo los torneos repetidos)
+//   wrangler workflows trigger games-reprocess '{"pruebas":true}'      (sólo los torneos de prueba)
 //   wrangler workflows trigger games-reprocess '{"lugares":true}'      (sólo dónde se juegan los torneos)
 //   wrangler workflows trigger games-reprocess '{"federaciones":true}' (sólo la columna Fed.)
 //   wrangler workflows trigger games-reprocess '{"fideIds":true}'      (sólo los FIDE ID inverosímiles)
@@ -89,6 +91,7 @@ import {
 	type BroadcastKey,
 	type StoredGame
 } from './repo'
+import { isTestTournament } from './pruebas'
 import { LISTED_COPIES } from './repetidos'
 import { looksSensitive, sensitiveName } from './sensibles'
 
@@ -108,6 +111,8 @@ export interface GamesReprocessParams {
 	menores?: boolean
 	/** Sólo los torneos que repiten las partidas de otro (applyListedCopies), sin recorrer las partidas: si cambia la lista. */
 	repetidos?: boolean
+	/** Sólo los torneos de prueba (applyTestTournaments), sin recorrer las partidas: si cambia la regla. */
+	pruebas?: boolean
 	/** Sólo dónde se juegan los torneos (applyPlaces), sin recorrer las partidas: tras la migración o si cambian los datos. */
 	lugares?: boolean
 	/** Sólo la columna Fed. de los participantes (clearNonFederations), sin recorrer las partidas: si cambia la regla. */
@@ -143,7 +148,7 @@ export interface ReprocessedBatch {
 export class GamesReprocessWorkflow extends WorkflowEntrypoint<Env, GamesReprocessParams> {
 	async run(event: WorkflowEvent<GamesReprocessParams>, step: WorkflowStep): Promise<LabelRehearsal | void> {
 		if (event.payload.ensayo) return step.do('ensayo de los rótulos', () => rehearseLabels(this.env.DB))
-		const { retiradas, ocultaciones, sensibles, menores, repetidos, lugares, federaciones, fideIds, ejemplo } =
+		const { retiradas, ocultaciones, sensibles, menores, repetidos, pruebas, lugares, federaciones, fideIds, ejemplo } =
 			event.payload
 		const all =
 			!retiradas &&
@@ -151,6 +156,7 @@ export class GamesReprocessWorkflow extends WorkflowEntrypoint<Env, GamesReproce
 			!sensibles &&
 			!menores &&
 			!repetidos &&
+			!pruebas &&
 			!lugares &&
 			!federaciones &&
 			!fideIds &&
@@ -168,6 +174,10 @@ export class GamesReprocessWorkflow extends WorkflowEntrypoint<Env, GamesReproce
 		if (all || repetidos) {
 			const copies = await step.do('torneos repetidos', () => applyListedCopies(this.env.DB))
 			console.log(`[reprocess] torneos repetidos: ${JSON.stringify(copies)}`)
+		}
+		if (all || pruebas) {
+			const tests = await step.do('torneos de prueba', () => applyTestTournaments(this.env.DB))
+			console.log(`[reprocess] torneos de prueba: ${JSON.stringify(tests)}`)
 		}
 		if (all || lugares) {
 			const places = await step.do('lugares de los torneos', () => applyPlaces(this.env.DB))
@@ -603,6 +613,21 @@ export async function applyMinorsTournaments(db: D1Database): Promise<{ deleted:
  */
 export async function applyListedCopies(db: D1Database): Promise<{ deleted: number }> {
 	const ids = Object.values(await loadTournamentIds(db, 'info64', [...LISTED_COPIES]))
+	await deleteTournaments(db, ids)
+	if (ids.length > 0) await refreshTotals(db)
+	return { deleted: ids.length }
+}
+
+/**
+ * Borra los torneos de prueba de info64 guardados (pruebas.ts), que la ingesta
+ * ya no lee, con todo lo suyo. Recorre los nombres de los de info64: sólo lo usa
+ * el reprocesado. Repetirlo no cambia nada. Devuelve cuántos ha borrado.
+ */
+export async function applyTestTournaments(db: D1Database): Promise<{ deleted: number }> {
+	const { results } = await db
+		.prepare(`SELECT id, name FROM tournaments WHERE source = 'info64'`)
+		.all<{ id: number; name: string }>()
+	const ids = results.filter((t) => isTestTournament(t.name)).map((t) => t.id)
 	await deleteTournaments(db, ids)
 	if (ids.length > 0) await refreshTotals(db)
 	return { deleted: ids.length }

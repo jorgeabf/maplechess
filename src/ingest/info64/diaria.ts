@@ -12,6 +12,7 @@
 import { addDays, validDate } from '../../lib/dates'
 import type { RelatedTournament } from '../../lib/db/tournaments'
 import { isListedMinors, isMinorsTournament } from '../menores'
+import { isTestTournament } from '../pruebas'
 import { isListedCopy } from '../repetidos'
 import { loadSyncState, saveSyncState, type TournamentInput } from '../repo'
 import { INFO64_URL, type ApiTournament } from './api'
@@ -112,8 +113,8 @@ export interface DailyNight {
  * `last_update` más reciente de lo encontrado (sin nada, se queda), pero no a
  * después de SEARCH_MARGIN_MINUTES antes de la búsqueda (`searchedAt`), salvo que
  * lo retenga uno que ha fallado esta noche. Sólo se recuerdan éstos: uno que ya
- * no sale en la búsqueda o que ya no se leería (excluido, de menores, aplazado)
- * no retiene nada, y uno que vuelve a cambiar tras agotar sus noches empieza de cero.
+ * no sale en la búsqueda o que ya no se leería (excluido, de menores o de prueba,
+ * aplazado) no retiene nada, y uno que vuelve a cambiar tras agotar sus noches empieza de cero.
  */
 export function nextDailyState(
 	state: DailyState,
@@ -153,12 +154,14 @@ export interface DailyContext {
 
 /**
  * Uno que la diaria puede leer: empezado desde DAILY_FROM, ni excluido ni de las
- * listas a mano, ni de menores por su nombre o por el rótulo de su pestaña.
+ * listas a mano, ni de prueba (pruebas.ts), ni de menores por su nombre o por el
+ * rótulo de su pestaña.
  */
 export function readableTournament(t: ApiTournament, { excluded, today }: DailyContext): boolean {
 	const start = t.startDate
 	if (!start || start < DAILY_FROM || start > today) return false
 	if (excluded.has(t.key) || isListedMinors(SOURCE, t.key) || isListedCopy(t.key)) return false
+	if (isTestTournament(t.name)) return false
 	return !isMinorsTournament(t.name, start) && !isMinorsTournament(ownLabel(t.related, t.key), start)
 }
 
@@ -257,8 +260,8 @@ export interface OpenBroadcastTournament {
 
 /**
  * Los que siguen abiertos (como selectPending: hasta `recheckDays` días tras su
- * fin) y no se han leído esta noche, ni están excluidos ni son de menores por su
- * nombre (uno aún guardado, sin reprocesar, no se lee).
+ * fin) y no se han leído esta noche, ni están excluidos ni son de prueba o de
+ * menores por su nombre (uno aún guardado, sin reprocesar, no se lee).
  */
 export function selectOpenBroadcasts(
 	tournaments: OpenBroadcastTournament[],
@@ -268,7 +271,8 @@ export function selectOpenBroadcasts(
 ): OpenBroadcastTournament[] {
 	return tournaments.filter((t) => {
 		const listed = ctx.excluded.has(t.key) || isListedMinors(SOURCE, t.key) || isListedCopy(t.key)
-		if (readTonight.has(t.key) || listed || isMinorsTournament(t.name, t.startDate)) return false
+		if (readTonight.has(t.key) || listed || isTestTournament(t.name)) return false
+		if (isMinorsTournament(t.name, t.startDate)) return false
 		const end = validDate(t.endDate)
 		if (!t.gamesCheckedAt || !end) return true
 		return t.gamesCheckedAt.slice(0, 10) < addDays(end, recheckDays)
