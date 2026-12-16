@@ -3,11 +3,13 @@ import { env } from 'cloudflare:workers'
 import FiltrosPlegables from '../../components/FiltrosPlegables.astro'
 import Pagination from '../../components/Pagination.astro'
 import Segmented from '../../components/Segmented.astro'
+import TablaTorneos from '../../components/TablaTorneos.astro'
 import Base from '../../layouts/Base.astro'
 import { madridDate } from '../../lib/dates'
 import { searchPairedTournaments, searchTournaments } from '../../lib/db/tournaments'
-import { formatDate, formatNumber, formatRange, formatRoundTime } from '../../lib/format'
+import { formatDate, formatNumber, formatRoundTime } from '../../lib/format'
 import { TOURNAMENT_TABS, tournamentFilters, withParams } from '../../lib/params'
+import { provinceHref, PROVINCES } from '../../lib/provincias'
 
 const filters = tournamentFilters(Astro.url.searchParams)
 const today = madridDate(new Date())
@@ -29,6 +31,8 @@ const tabHref = (id: string) => withParams(Astro.url, { cuando: id, p: null, ...
 // «Quitar filtros» deja el nombre o el lugar, y la pestaña.
 const filtered = Boolean(filters.from || filters.to || filters.type || filters.withGames)
 const unfiltered = withParams(Astro.url, { desde: null, hasta: null, modalidad: null, con_partidas: null, p: null })
+// La página sin buscar ni filtrar, la que se indexa: lleva al final las provincias.
+const plain = !filters.q && !filtered && filters.when === 'started' && filters.page === 1
 // Con resultados en la página, el formulario se pliega en el móvil y el resumen
 // dice lo buscado; sin filas (una página de más), no.
 const searchSummary = [
@@ -45,6 +49,7 @@ const searchSummary = [
 	<div class="when">
 		<Segmented navigation label="Torneos" options={tabs} current={tab} href={tabHref} />
 		<a href="/torneos/campeones">Campeones de España</a>
+		<a href="/torneos#provincias">Por provincias</a>
 	</div>
 	<FiltrosPlegables label="Búsqueda" summary={searchSummary} fold={searchSummary.length > 0 && result.rows.length > 0}>
 		<form method="get" role="search" class="filters form-row">
@@ -129,50 +134,33 @@ const searchSummary = [
 				</p>
 			)
 		) : listed!.rows.length > 0 ? (
-			<div class="table-wrap stack">
-				<table class="data-table">
-					<thead>
-						<tr>
-							<th scope="col">Torneo</th>
-							<th scope="col">Fechas</th>
-							<th scope="col">Lugar</th>
-							<th scope="col" class="end">Jugadores</th>
-							{filters.when === 'started' && <th scope="col" class="end">Partidas</th>}
-						</tr>
-					</thead>
-					<tbody>
-						{listed!.rows.map((t) => (
-							<tr>
-								<td class="wrap">
-									<a href={`/torneos/${t.id}`}>{t.name}</a>
-									{t.type === 'team' && (
-										<>
-											{' '}
-											<span class="tag">Equipos</span>
-										</>
-									)}
-								</td>
-								<td class="num">{formatRange(t.startDate, t.endDate)}</td>
-								<td class="city">{t.city}</td>
-								{/* Apilada en el móvil (.stack): cada cifra lleva su rótulo, sólo si la hay. */}
-								<td class="end num">{t.players ? <><span class="cell-label" aria-hidden="true">Jugadores </span>{formatNumber(t.players)}</> : null}</td>
-								{filters.when === 'started' && <td class="end num">{t.gamesCount ? <><span class="cell-label" aria-hidden="true">Partidas </span>{formatNumber(t.gamesCount)}</> : null}</td>}
-							</tr>
-						))}
-					</tbody>
-				</table>
-			</div>
+			<TablaTorneos rows={listed!.rows} games={filters.when === 'started'} />
 		) : (
 			<p>No hay torneos con esos filtros.</p>
 		)
 	}
 	{result.pages > 1 && <Pagination page={result.page} pages={result.pages} total={result.total} noun={['torneo', 'torneos']} />}
+	{
+		plain && (
+			<section id="provincias" class="provinces">
+				<h2>Por provincias</h2>
+				<ul>
+					{PROVINCES.map((province) => (
+						<li>
+							<a href={provinceHref(province)}>{province.name}</a>
+						</li>
+					))}
+				</ul>
+			</section>
+		)
+	}
 </Base>
 
 <style>
 	/*
-	 * El hueco de las pestañas al formulario, plegado o no. Los campeones van
-	 * junto a las pestañas, en su línea, y debajo si no caben (el móvil).
+	 * El hueco de las pestañas al formulario, plegado o no. Los campeones y las
+	 * provincias van junto a las pestañas, en su línea, y debajo si no caben (el
+	 * móvil).
 	 */
 	.when {
 		display: flex;
@@ -188,5 +176,29 @@ const searchSummary = [
 
 	.filters {
 		margin-bottom: var(--space-4);
+	}
+
+	.provinces {
+		margin-top: var(--space-6);
+	}
+
+	/* Las que quepan, de arriba abajo: dos columnas a 375 px y siete en el escritorio. */
+	.provinces ul {
+		margin: 0;
+		padding: 0;
+		columns: 9rem;
+		column-gap: var(--space-5);
+		list-style: none;
+	}
+
+	.provinces li {
+		break-inside: avoid;
+	}
+
+	/* Separados para tocarlos con el dedo. */
+	.provinces a {
+		display: inline-flex;
+		align-items: center;
+		min-block-size: var(--control-height);
 	}
 </style>

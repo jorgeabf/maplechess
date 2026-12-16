@@ -554,6 +554,20 @@ La historia, las medidas, los casos concretos y el detalle de cada página que s
   - **Unas 440 filas por visita** (`getChampions`, una sentencia por edición en un `db.batch`): 4 por edición, 2 en las de equipos y, con número inicial, además tantas como el puesto, hasta llegar a su fila de `standings`.
   - **Cada temporada** (de agosto a diciembre, de 6 a 8 ediciones), cuando cada campeonato tenga la clasificación final: su `source_key` y, en un mixto, el número inicial de la mejor mujer, a la cabeza de su categoría. Cotejarlo con la noticia de la FEDA. Un test comprueba que no se repiten categoría y año.
 
+#### Torneos por provincia
+
+- **Torneos por provincia** (`torneos/provincia/[provincia]/[...anio].astro`; decidido con Jorge el 16-dic-2026, sobre maquetas): `/torneos/provincia/valencia`, con los próximos (50 como mucho; el 16-dic había 31 en toda España) y los 50 últimos, y `/torneos/provincia/valencia/2025`, con todos los de ese año.
+  - **Por qué:** Google no abría lo nuevo (ver «Sitemap»). Desde la portada, `/torneos`, `/partidas`, `/jugadores` y los campeones había enlaces a 122 de los 10.945 torneos: las páginas siguientes y los filtros de `/torneos` llevan query, que `robots.txt` bloquea, y el resto dependía de las fichas y del sitemap. Con éstas, a 9.985 se llega en tres clics desde `/torneos`. Y responden a «torneos de ajedrez en …», que ninguna página contestaba (cuánto se busca, sin medir).
+  - **Pestañas de años y no el último año por meses** (la otra maqueta): en el móvil, 4.300 px de alto frente a 11.654 en Valencia, y cada año queda como una página.
+  - **Cada año, entero y sin paginar:** el que más tiene, Madrid en 2026, son 228. Un año sin torneos da 404; una provincia sin ninguno, «Aún no hay torneos».
+  - **`noindex` con menos de 5 torneos** (`PROVINCE_MIN_TOURNAMENTS`), en la provincia y en el año: no dirían casi nada que no diga ya la página de cada torneo. Se indexan las 50 provincias con 5 o más (no Ceuta ni Teruel) y 343 de los 503 años, que reúnen 9.605 torneos. El sitemap lleva esas mismas (`provincePages`).
+  - **Qué falta:** los torneos sin provincia (los del extranjero y los que no dicen dónde se juegan) y los que no tienen fecha de inicio (2, del archivo de Cantabria), que tampoco enlazan su provincia.
+  - **La canonical,** hecha con la provincia y el año, no con la dirección pedida: Astro quita «.html» de los parámetros, y `…/valencia/2025.html` sería otra página indexable.
+  - **El humo** pide la de Álava (unas 2.300 filas): si falla una de sus consultas, es un 500.
+  - **Los nombres,** los de la web (`PROVINCE_NAME`): Bizkaia, A Coruña, Girona. La dirección, sin tildes ni espacios; otra forma («vizcaya», «álava») da 404. Para ordenar no cuentan el artículo ni «Islas».
+  - **Se llega** desde el final de `/torneos`, con un enlace arriba junto a «Campeones de España», y desde «Torneos en Valencia» en cada torneo. La lista sale sólo en `/torneos` sin buscar ni filtrar, la que se indexa, y no lee D1.
+  - **Filas** (en remoto, 16-dic-2026): los años, dos por torneo de la provincia (Madrid, 2.567); los próximos y los últimos, 4.749 en Madrid y 2.140 en Álava; el año más lleno, 15.578; el trozo del sitemap, 19.972. Casi todas son los participantes que cuenta la columna «Jugadores».
+
 #### `api/emparejamientos.ts`
 
 - `api/emparejamientos.ts` (#92, 31-oct-2026): la próxima ronda ya emparejada de cada torneo de info64 que aún no ha empezado, `{"rondas":[{"info64":"<slug>","ronda":4,"empieza":"2026-11-07 16:00","mesas":7}]}`. La lee el build diario de la web de la Federación Alavesa (fadaajedrez.com), que así avisa en su portada en cuanto info64 publica los emparejamientos, en vez de 2 días antes a ciegas.
@@ -708,7 +722,7 @@ La historia, las medidas, los casos concretos y el detalle de cada página que s
 ### Sitemap
 
 - **Sitemap** (`src/pages/sitemap.xml.ts` y `src/pages/sitemap/[parte].xml.ts`): un índice y trozos de hasta 50.000 URL (`src/lib/sitemap.ts`, consultas en `src/lib/db/sitemap.ts`), con la misma URL canónica que da Base.
-  - Las páginas fijas (`paginas.xml`) y, por trozos, los torneos con partidas o al menos dos jugadores (`indexableTournamentSql`), las partidas con jugadas y las fichas con torneos o partidas que no son de posibles menores. Lo que lleva `noindex` no entra.
+  - Las páginas fijas (`paginas.xml`), las de torneos por provincia (`provincias.xml`, ver «Torneos por provincia») y, por trozos, los torneos con partidas o al menos dos jugadores (`indexableTournamentSql`), las partidas con jugadas y las fichas con torneos o partidas que no son de posibles menores. Lo que lleva `noindex` no entra.
   - Torneos y partidas van por rangos de id. Los jugadores, por posición (`LIMIT`/`OFFSET`), porque los FIDE ID son dispersos.
   - Un trozo que no está en el índice da 404.
   - **Los trozos recientes** (`torneos-recientes` y `partidas-recientes`; 16-dic-2026): los torneos que acabaron hace 90 días o menos (`RECENT_DAYS`), siguen o están por jugar, y las partidas de esos torneos. Están también en los trozos grandes: una URL puede salir en varios.

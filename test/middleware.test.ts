@@ -124,6 +124,7 @@ describe('isExpensive', () => {
 			'/sitemap/jugadores-2.xml',
 			'/sitemap/torneos-1.xml',
 			'/sitemap/partidas-3.xml',
+			'/sitemap/provincias.xml',
 			'/sitemap/torneos-recientes.xml',
 			'/sitemap/partidas-recientes.xml'
 		])

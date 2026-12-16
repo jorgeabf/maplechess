@@ -1,7 +1,7 @@
 import type { APIContext } from 'astro'
 import { env } from 'cloudflare:workers'
-import { beforeAll, describe, expect, it } from 'vitest'
-import { recentPages, sitemapCounts, sitemapPages } from '../../src/lib/db/sitemap'
+import { afterAll, beforeAll, describe, expect, it } from 'vitest'
+import { provincePages, recentPages, sitemapCounts, sitemapPages } from '../../src/lib/db/sitemap'
 import { GET } from '../../src/pages/sitemap/[parte].xml'
 
 const db = env.DB
@@ -136,12 +136,47 @@ describe('recentPages', () => {
 	})
 })
 
+describe('provincePages', () => {
+	beforeAll(async () => {
+		// Álava (01): 5 en 2025 y 1 en 2026. Asturias (33): 4, que no llegan. Albacete
+		// (02): 3 y 2, que sólo llegan sumados. El 99 no es de ninguna provincia.
+		const starts: [string | null, string | null][] = [
+			...Array.from({ length: 5 }, (_, i): [string, string] => ['01', `2025-0${i + 1}-10`]),
+			['01', '2026-03-01'],
+			['01', null],
+			...Array.from({ length: 4 }, (_, i): [string, string] => ['33', `2025-0${i + 1}-10`]),
+			...Array.from({ length: 5 }, (_, i): [string, string] => ['02', `${i < 3 ? 2024 : 2025}-0${i + 1}-10`]),
+			...Array.from({ length: 5 }, (_, i): [string, string] => ['99', `2025-0${i + 1}-10`]),
+			[null, '2025-01-10']
+		]
+		await db.batch(
+			starts.map(([province, start], i) =>
+				db
+					.prepare(
+						`INSERT INTO tournaments (id, source, source_key, name, type, url, provincia, start_date)
+						VALUES (?1, 'info64', 'prov-' || ?1, 'Torneo', 'individual', '', ?2, ?3)`
+					)
+					.bind(100 + i, province, start)
+			)
+		)
+	})
+	afterAll(() => db.prepare('DELETE FROM tournaments WHERE id >= 100').run())
+
+	it('las provincias con 5 torneos o más entre todos sus años y, de ellas, los años con 5 o más', async () => {
+		expect(await provincePages(db)).toEqual([
+			{ path: '/torneos/provincia/alava' },
+			{ path: '/torneos/provincia/alava/2025' },
+			{ path: '/torneos/provincia/albacete' }
+		])
+	})
+})
+
 describe('GET /sitemap/{parte}.xml', () => {
 	const status = async (parte: string) =>
 		(await GET({ params: { parte }, site: new URL('https://maplechess.es') } as unknown as APIContext)).status
 
 	it('las páginas fijas, los recientes y los trozos del índice', async () => {
-		for (const part of ['paginas', 'torneos-recientes', 'partidas-recientes', 'torneos-1', 'partidas-1', 'jugadores-1'])
+		for (const part of ['paginas', 'provincias', 'torneos-recientes', 'partidas-recientes', 'torneos-1', 'partidas-1', 'jugadores-1'])
 			expect(await status(part), part).toBe(200)
 	})
 

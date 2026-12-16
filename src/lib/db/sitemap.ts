@@ -2,6 +2,7 @@
 // con 98.047 jugadores, 12.528 torneos y 132.438 partidas: el índice lee 3
 // filas y los trozos, unas 335.000 en total (CLAUDE.md, «D1 cobra por filas recorridas»).
 import { addDays, isoDate, madridYear } from '../dates'
+import { PROVINCE_MIN_TOURNAMENTS, provinceByCode, provinceHref } from '../provincias'
 import { RECENT_DAYS, SITEMAP_SIZE, type RecentKind, type SitemapKind, type SitemapPage } from '../sitemap'
 import { hasGamesSql } from './games'
 import { minorsBornSince } from './players'
@@ -117,4 +118,26 @@ export async function recentPages(
 		.bind(addDays(today, -RECENT_DAYS), size)
 		.all<{ id: number; changed?: string | null }>()
 	return toPages(kind, results)
+}
+
+/**
+ * Las páginas de los torneos por provincia que se indexan (PROVINCE_MIN_TOURNAMENTS):
+ * la de cada provincia y, detrás, las de sus años. Recorre entero el índice
+ * tournaments_provincia_start_date: 19.972 filas el 16-dic-2026, en remoto.
+ */
+export async function provincePages(db: D1Database): Promise<SitemapPage[]> {
+	const { results } = await db
+		.prepare(
+			`SELECT provincia AS code, substr(start_date, 1, 4) AS year, count(*) AS n FROM tournaments
+			WHERE provincia IS NOT NULL AND start_date IS NOT NULL GROUP BY code, year ORDER BY code, year DESC`
+		)
+		.all<{ code: string; year: string; n: number }>()
+	return [...Map.groupBy(results, (row) => row.code)].flatMap(([code, years]) => {
+		const province = provinceByCode(code)
+		if (!province || years.reduce((sum, y) => sum + y.n, 0) < PROVINCE_MIN_TOURNAMENTS) return []
+		return [
+			{ path: provinceHref(province) },
+			...years.filter((y) => y.n >= PROVINCE_MIN_TOURNAMENTS).map((y) => ({ path: provinceHref(province, y.year) }))
+		]
+	})
 }

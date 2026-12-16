@@ -1,0 +1,75 @@
+---
+// Los torneos de una provincia: /torneos/provincia/{provincia}, los próximos y los
+// últimos, y /torneos/provincia/{provincia}/{año}, todos los de ese año. Cada año
+// es una página, sin query, para que un buscador llegue a todos los torneos.
+import { env } from 'cloudflare:workers'
+import PestanasDeslizables from '../../../../components/PestanasDeslizables.astro'
+import TablaTorneos from '../../../../components/TablaTorneos.astro'
+import Base from '../../../../layouts/Base.astro'
+import { madridDate } from '../../../../lib/dates'
+import { getProvinceRecent, getProvinceYear, getProvinceYears } from '../../../../lib/db/tournaments'
+import { provinceDescription } from '../../../../lib/descripciones'
+import { formatCount } from '../../../../lib/format'
+import { PROVINCE_MIN_TOURNAMENTS, provinceBySlug, provinceHref } from '../../../../lib/provincias'
+
+const province = provinceBySlug(Astro.params.provincia)
+const year = Astro.params.anio ?? null
+if (!province || (year !== null && !/^\d{4}$/.test(year))) return Astro.rewrite('/404')
+
+const [years, ofYear, recent] = await Promise.all([
+	getProvinceYears(env.DB, province.code),
+	year === null ? null : getProvinceYear(env.DB, province.code, year),
+	year === null ? getProvinceRecent(env.DB, province.code, madridDate(new Date())) : null
+])
+if (ofYear?.length === 0) return Astro.rewrite('/404')
+
+const total = ofYear?.length ?? years.reduce((sum, y) => sum + y.tournaments, 0)
+const first = years.at(-1)?.year ?? null
+const title = `Torneos de ajedrez en ${province.place}${year ? ` en ${year}` : ''}`
+const tabs = [
+	{ href: provinceHref(province), label: 'Recientes', current: year === null },
+	...years.map((y) => ({ href: provinceHref(province, y.year), label: y.year, current: y.year === year }))
+]
+---
+
+<Base
+	title={title}
+	section="torneos"
+	canonical={provinceHref(province, year ?? undefined)}
+	description={provinceDescription(province.place, total, first, year)}
+	noindex={total < PROVINCE_MIN_TOURNAMENTS}
+>
+	<header class="page-head">
+		<p class="back"><a href="/torneos#provincias">← Torneos por provincias</a></p>
+		<h1>{title}</h1>
+		{
+			total > 0 && (
+				<p class="page-meta">
+					{formatCount(total, 'torneo', 'torneos')}
+					{year === null && first && ` desde ${first}`}
+				</p>
+			)
+		}
+	</header>
+
+	<PestanasDeslizables label="Años" tabs={tabs} />
+
+	{ofYear && <TablaTorneos rows={ofYear} games />}
+	{
+		recent && recent.upcoming.length > 0 && (
+			<section>
+				<h2>Próximos</h2>
+				<TablaTorneos rows={recent.upcoming} games={false} />
+			</section>
+		)
+	}
+	{
+		recent && recent.started.length > 0 && (
+			<section>
+				<h2>Últimos torneos</h2>
+				<TablaTorneos rows={recent.started} games />
+			</section>
+		)
+	}
+	{total === 0 && <p>Aún no hay torneos.</p>}
+</Base>

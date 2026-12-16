@@ -6,25 +6,27 @@ const site = new URL('https://maplechess.es')
 describe('parsePart', () => {
 	it('las páginas fijas y los trozos numerados desde 1', () => {
 		expect(parsePart('paginas')).toEqual({ kind: 'paginas' })
+		expect(parsePart('provincias')).toEqual({ kind: 'provincias' })
 		expect(parsePart('jugadores-1')).toEqual({ kind: 'jugadores', n: 1 })
 		expect(parsePart('torneos-2')).toEqual({ kind: 'torneos', n: 2 })
 		expect(parsePart('partidas-12')).toEqual({ kind: 'partidas', n: 12 })
 		expect(parsePart('torneos-recientes')).toEqual({ kind: 'torneos', n: 'recientes' })
 		expect(parsePart('partidas-recientes')).toEqual({ kind: 'partidas', n: 'recientes' })
-		for (const name of ['paginas', 'jugadores-1', 'partidas-12', 'torneos-recientes']) expect(partName(parsePart(name)!)).toBe(name)
+		for (const name of ['paginas', 'provincias', 'jugadores-1', 'partidas-12', 'torneos-recientes']) expect(partName(parsePart(name)!)).toBe(name)
 	})
 
 	it('nada más', () => {
-		for (const name of ['', 'partidas', 'partidas-0', 'partidas-01', 'partidas-1.xml', 'PARTIDAS-1', 'otros-1', 'paginas-1', 'partidas-1234567', 'jugadores-recientes', 'recientes'])
+		for (const name of ['', 'partidas', 'partidas-0', 'partidas-01', 'partidas-1.xml', 'PARTIDAS-1', 'otros-1', 'paginas-1', 'partidas-1234567', 'jugadores-recientes', 'recientes', 'provincias-1'])
 			expect(parsePart(name), name).toBeNull()
 		expect(parsePart(undefined)).toBeNull()
 	})
 })
 
 describe('sitemapParts', () => {
-	it('las páginas fijas, lo reciente y, de cada tipo, sus trozos', () => {
+	it('las páginas fijas, las provincias, lo reciente y, de cada tipo, sus trozos', () => {
 		expect(sitemapParts({ jugadores: 2, torneos: 1, partidas: 0 }).map(partName)).toEqual([
 			'paginas',
+			'provincias',
 			'torneos-recientes',
 			'partidas-recientes',
 			'jugadores-1',

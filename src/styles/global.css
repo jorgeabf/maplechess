@@ -446,8 +446,9 @@
 
 	/*
 	 * Pestañas justo bajo la cabecera de página, más cerca de ella que del
-	 * contenido: las del grupo de torneos (PestanasGrupo) y las páginas de un
-	 * jugador (PestanasJugador). Sin caja, con el subrayado de las del menú.
+	 * contenido: las del grupo de torneos y los años de una provincia
+	 * (PestanasDeslizables) y las páginas de un jugador (PestanasJugador). Sin
+	 * caja, con el subrayado de las del menú.
 	 * Cada componente pone la raya de debajo y lo que hacen si no caben.
 	 */
 	.page-tabs {
