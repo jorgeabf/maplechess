@@ -1,10 +1,14 @@
+import type { APIContext } from 'astro'
 import { env } from 'cloudflare:workers'
 import { beforeAll, describe, expect, it } from 'vitest'
-import { sitemapCounts, sitemapIds } from '../../src/lib/db/sitemap'
+import { recentPages, sitemapCounts, sitemapPages } from '../../src/lib/db/sitemap'
+import { GET } from '../../src/pages/sitemap/[parte].xml'
 
 const db = env.DB
 // Trozos de 3 en vez de 50.000: así bastan unas pocas filas para cruzar sus límites.
 const SIZE = 3
+// El fin de cada torneo. Con «hoy» el 16-dic-2026, el 1 acabó hace 90 días justos y el 5 sigue.
+const ENDS: Record<number, string | null> = { 1: '2026-09-17', 2: '2026-12-01', 4: null, 5: '2027-05-01' }
 
 beforeAll(async () => {
 	const seen = '2026-10-22T00:00:00.000Z'
@@ -27,9 +31,9 @@ beforeAll(async () => {
 		...[1, 2, 4, 5].map((id) =>
 			db
 				.prepare(
-					"INSERT INTO tournaments (id, source, source_key, name, type, url, games_count) VALUES (?1, 'info64', ?1, 'Torneo', 'individual', '', ?2)"
+					"INSERT INTO tournaments (id, source, source_key, name, type, url, games_count, end_date, synced_at) VALUES (?1, ?5, ?1, 'Torneo', 'individual', '', ?2, ?3, ?4)"
 				)
-				.bind(id, id === 5 ? 3 : 0)
+				.bind(id, id === 5 ? 3 : 0, ENDS[id], '2026-10-18T01:31:19.563Z', id === 5 ? 'lichess' : 'info64')
 		),
 		db.prepare(
 			"INSERT INTO participations (tournament_id, start_rank, name, name_norm) VALUES (2, 1, 'Supuesto Irreal, Otro', 'supuesto irreal otro')"
@@ -55,19 +59,36 @@ beforeAll(async () => {
 		game(3, 51, 300, null),
 		game(4, 12, null, null),
 		game(7, 80, null, 700),
-		db.prepare("INSERT INTO site_totals (id, players, games, tournaments, updated_at) VALUES (1, 7, 5, 3, '')")
+		db.prepare("INSERT INTO site_totals (id, players, games, tournaments, updated_at) VALUES (1, 7, 5, 3, '2026-12-16T00:04:23.645Z')")
 	])
 })
 
 describe('sitemapCounts', () => {
 	it('trozos de partidas y torneos por su id más alto, y de jugadores por su total', async () => {
-		expect(await sitemapCounts(db, SIZE)).toEqual({ jugadores: 3, torneos: 2, partidas: 3 })
+		expect((await sitemapCounts(db, SIZE)).parts).toEqual({ jugadores: 3, torneos: 2, partidas: 3 })
+	})
+
+	it('la fecha de la última pasada que guardó algo', async () => {
+		expect((await sitemapCounts(db, SIZE)).updated).toBe('2026-12-16T00:04:23.645Z')
 	})
 })
 
-describe('sitemapIds', () => {
+/** Los id de unas páginas, en orden: `/torneos/12` es 12. */
+const sortedIds = (pages: { path: string }[]) => pages.map((p) => Number(p.path.split('/')[2])).sort((a, b) => a - b)
+
+describe('sitemapPages', () => {
 	const ids = async (kind: 'jugadores' | 'torneos' | 'partidas', n: number, year = 2026) =>
-		(await sitemapIds(db, kind, n, SIZE, year)).sort((a, b) => a - b)
+		sortedIds(await sitemapPages(db, kind, n, SIZE, year))
+
+	it('los torneos de info64, con el día de su última lectura; los de lichess, que se releen sin cambios, sin fecha', async () => {
+		expect(await sitemapPages(db, 'torneos', 1, SIZE)).toEqual([{ path: '/torneos/1', lastmod: '2026-10-18' }])
+		expect(await sitemapPages(db, 'torneos', 2, SIZE)).toEqual([{ path: '/torneos/5', lastmod: undefined }])
+	})
+
+	it('las partidas y los jugadores, sin fecha', async () => {
+		for (const kind of ['partidas', 'jugadores'] as const)
+			for (const page of await sitemapPages(db, kind, 1, SIZE, 2026)) expect(page.lastmod, page.path).toBeUndefined()
+	})
 
 	it('partidas con jugadas, por rangos de id', async () => {
 		expect(await ids('partidas', 1)).toEqual([1, 3])
@@ -89,5 +110,42 @@ describe('sitemapIds', () => {
 
 	it('el nacido en 2008 entra en 2027, cuando ya no puede ser menor', async () => {
 		expect(await ids('jugadores', 1, 2027)).toEqual([200, 300])
+	})
+})
+
+describe('recentPages', () => {
+	it('los torneos que acabaron hace 90 días o menos o que siguen, con su fecha y sin los que no se indexan', async () => {
+		// El 2 acabó hace poco, pero sólo tiene un jugador; del 4 no se sabe el fin.
+		const pages = await recentPages(db, 'torneos', '2026-12-16')
+		expect(sortedIds(pages)).toEqual([1, 5])
+		expect(pages.find((p) => p.path === '/torneos/1')?.lastmod).toBe('2026-10-18')
+		expect(pages.find((p) => p.path === '/torneos/5')?.lastmod).toBeUndefined()
+		expect(sortedIds(await recentPages(db, 'torneos', '2026-12-17'))).toEqual([5])
+	})
+
+	it('las partidas con jugadas de los torneos recientes, sin fecha', async () => {
+		const pages = await recentPages(db, 'partidas', '2026-12-16')
+		expect(sortedIds(pages)).toEqual([1, 3, 4, 7])
+		expect(pages.every((p) => p.lastmod === undefined)).toBe(true)
+		expect(await recentPages(db, 'partidas', '2026-12-17')).toEqual([])
+	})
+
+	it('si no caben en un trozo, se quedan los torneos que acaban más tarde', async () => {
+		expect(await recentPages(db, 'partidas', '2026-12-16', SIZE)).toHaveLength(SIZE)
+		expect(sortedIds(await recentPages(db, 'torneos', '2026-12-16', 1))).toEqual([5])
+	})
+})
+
+describe('GET /sitemap/{parte}.xml', () => {
+	const status = async (parte: string) =>
+		(await GET({ params: { parte }, site: new URL('https://maplechess.es') } as unknown as APIContext)).status
+
+	it('las páginas fijas, los recientes y los trozos del índice', async () => {
+		for (const part of ['paginas', 'torneos-recientes', 'partidas-recientes', 'torneos-1', 'partidas-1', 'jugadores-1'])
+			expect(await status(part), part).toBe(200)
+	})
+
+	it('404 en lo que no está en el índice', async () => {
+		for (const part of ['jugadores-recientes', 'recientes', 'torneos-2', 'partidas-9']) expect(await status(part), part).toBe(404)
 	})
 })

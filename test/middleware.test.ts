@@ -123,7 +123,9 @@ describe('isExpensive', () => {
 			'/jugadores/32060777/repertorio',
 			'/sitemap/jugadores-2.xml',
 			'/sitemap/torneos-1.xml',
-			'/sitemap/partidas-3.xml'
+			'/sitemap/partidas-3.xml',
+			'/sitemap/torneos-recientes.xml',
+			'/sitemap/partidas-recientes.xml'
 		])
 			expect(expensive(path), path).toBe(true)
 	})
