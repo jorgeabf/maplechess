@@ -15,7 +15,7 @@ import {
 import { applyHidden } from '../../src/ingest/reprocess'
 import { parseGames } from '../../src/lib/chess/pgn'
 import { findPlayersByName, getPlayer, getRanking, searchPlayers, type RankingCategory } from '../../src/lib/db/players'
-import { sitemapIds } from '../../src/lib/db/sitemap'
+import { sitemapPages } from '../../src/lib/db/sitemap'
 import { playerFilters } from '../../src/lib/params'
 
 // Ocultar a petición el sexo y el año de nacimiento (tabla ocultaciones).
@@ -183,7 +183,7 @@ describe('lo que se ve', () => {
 					.bind(i + 1, p.name, p.fideId)
 			)
 		])
-		expect(await sitemapIds(db, 'jugadores', 1, 50, 2026)).toEqual([OLDER.fideId])
+		expect((await sitemapPages(db, 'jugadores', 1, 50, 2026)).map((p) => p.path)).toEqual([`/jugadores/${OLDER.fideId}`])
 	})
 })
 

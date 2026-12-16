@@ -60,7 +60,7 @@ export const RATE_LIMIT_PERIOD = 60
 export function isExpensive(url: URL): boolean {
 	const path = url.pathname
 	if (path.endsWith('.pgn') || /^\/jugadores\/\d+\/(preparar|repertorio)$/.test(path)) return true
-	if (/^\/sitemap\/(jugadores|torneos|partidas)-\d+\.xml$/.test(path)) return true
+	if (/^\/sitemap\/(jugadores|torneos|partidas)-(\d+|recientes)\.xml$/.test(path)) return true
 	if (path === '/partidas') {
 		const { page: _page, ...filters } = gameFilters(url.searchParams)
 		return gameSearchKind(filters) === 'search'
