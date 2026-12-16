@@ -5,6 +5,7 @@ import {
 	lastStartedTournament,
 	playerDescription,
 	playerTitle,
+	provinceDescription,
 	tournamentDescription,
 	type DescribedPlayer,
 	type DescribedTournament
@@ -33,6 +34,26 @@ describe('clip', () => {
 		expect(clip('Bilbao, Bizkaia, España', 17)).toBe('Bilbao, Bizkaia…')
 		expect(clip('Open Inventado de Bilbao 2026', 20)).toBe('Open Inventado…')
 		expect(clip('Memorial Inventado de la Villa de Bilbao', 24)).toBe('Memorial Inventado…')
+	})
+})
+
+describe('provinceDescription', () => {
+	it('la de la provincia dice cuántos torneos tiene y desde cuándo; la de un año, los de ese año', () => {
+		expect(provinceDescription('Valencia', 745, '2015', null)).toBe(
+			'Próximos y últimos torneos de ajedrez en Valencia, con sus jugadores, clasificaciones y partidas. 745 torneos desde 2015.'
+		)
+		expect(provinceDescription('Valencia', 134, '2015', '2025')).toBe(
+			'134 torneos de ajedrez en Valencia en 2025, con sus jugadores, clasificaciones y partidas.'
+		)
+	})
+
+	it('sin torneos, sólo la primera frase; y cabe con el nombre más largo', () => {
+		expect(provinceDescription('Ceuta', 0, null, null)).toBe(
+			'Próximos y últimos torneos de ajedrez en Ceuta, con sus jugadores, clasificaciones y partidas.'
+		)
+		const longest = provinceDescription('Santa Cruz de Tenerife', 1283, '2014', null)
+		expect(longest).toMatch(/ torneos desde 2014\.$/)
+		expect(chars(longest)).toBeLessThanOrEqual(DESCRIPTION_MAX)
 	})
 })
 

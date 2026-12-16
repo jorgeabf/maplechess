@@ -4,6 +4,9 @@ import type { TournamentPlayer } from '../../src/ingest/info64/parse'
 import { refreshTotals, replaceParticipations, upsertTournament } from '../../src/ingest/repo'
 import {
 	countTournamentsByName,
+	getProvinceRecent,
+	getProvinceYear,
+	getProvinceYears,
 	getTournament,
 	getTournamentGroup,
 	getTournamentParticipants,
@@ -592,6 +595,58 @@ describe('groupLabels', () => {
 	it('devuelve sus palabras sólo al rótulo que se queda sin una que diga algo, primero por el principio', () => {
 		expect(groupLabels(['Open 2026', 'Open 2026 - Rápido'])).toEqual(['Open 2026', 'Rápido'])
 		expect(groupLabels(['Final X Circuito Inventado', 'Final B X Circuito Inventado'])).toEqual(['Final', 'Final B'])
+	})
+})
+
+describe('los torneos de una provincia', () => {
+	const TODAY = '2026-12-16'
+	const inProvince = (key: string, start: string, city = 'Vitoria-Gasteiz') => tournament(key, start, start, 'individual', city)
+
+	it('sus años, del más reciente al más antiguo, con cuántos tiene cada uno', async () => {
+		await inProvince('reyes-2026', '2026-01-02')
+		await inProvince('navidad-2026', '2026-12-28')
+		await inProvince('open-2024', '2024-07-01')
+		await inProvince('open-bilbao', '2025-07-01', 'Bilbao')
+		expect(await getProvinceYears(db, '01')).toEqual([
+			{ year: '2026', tournaments: 2 },
+			{ year: '2024', tournaments: 1 }
+		])
+		expect(await getProvinceYears(db, '51')).toEqual([])
+	})
+
+	it('los próximos, el más cercano primero, y los ya empezados, el último primero, con sus jugadores', async () => {
+		await inProvince('lejano', '2027-02-01')
+		await inProvince('cercano', '2026-12-17')
+		const today = await inProvince('hoy', TODAY)
+		await inProvince('pasado', '2026-11-01')
+		await inProvince('otra-provincia', '2026-11-02', 'Bilbao')
+		await replaceParticipations(db, today, [player(1, 'Inventada, Ana', null), player(2, 'Supuesta, Berta', null)])
+		const { upcoming, started } = await getProvinceRecent(db, '01', TODAY)
+		expect(upcoming.map((t) => t.name)).toEqual(['cercano', 'lejano'])
+		expect(started.map((t) => [t.name, t.players])).toEqual([
+			['hoy', 2],
+			['pasado', 0]
+		])
+	})
+
+	it('de cada lista, 50 como mucho: los próximos más cercanos y los últimos empezados', async () => {
+		const day = (i: number) => new Date(Date.UTC(2026, 11, 16 + i)).toISOString().slice(0, 10)
+		for (let i = 1; i <= 51; i++) {
+			await inProvince(`proximo-${i}`, day(i))
+			await inProvince(`pasado-${i}`, day(-i))
+		}
+		const { upcoming, started } = await getProvinceRecent(db, '01', TODAY)
+		expect([upcoming.length, upcoming[0].name, upcoming[49].name]).toEqual([50, 'proximo-1', 'proximo-50'])
+		expect([started.length, started[0].name, started[49].name]).toEqual([50, 'pasado-1', 'pasado-50'])
+	})
+
+	it('todos los de un año, del 1 de enero al 31 de diciembre, también los que aún no han empezado', async () => {
+		await inProvince('nochevieja-2025', '2025-12-31')
+		await inProvince('ano-nuevo', '2026-01-01')
+		await inProvince('nochevieja', '2026-12-31')
+		await inProvince('ano-nuevo-2027', '2027-01-01')
+		expect((await getProvinceYear(db, '01', '2026')).map((t) => t.name)).toEqual(['nochevieja', 'ano-nuevo'])
+		expect(await getProvinceYear(db, '01', '2020')).toEqual([])
 	})
 })
 

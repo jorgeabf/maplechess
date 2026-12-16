@@ -163,6 +163,64 @@ export async function searchTournaments(
 	return { ...toPage(rows.results as TournamentListRow[], total, f.page), upcoming }
 }
 
+export interface ProvinceYear {
+	/** «2025». */
+	year: string
+	tournaments: number
+}
+
+/**
+ * Los años con torneos de una provincia, del más reciente al más antiguo, y
+ * cuántos en cada uno. Por tournaments_provincia_start_date, dos filas por
+ * torneo de la provincia: 2.567 en la que más tiene, Madrid (16-dic-2026).
+ */
+export async function getProvinceYears(db: D1Database, province: string): Promise<ProvinceYear[]> {
+	const { results } = await db
+		.prepare(
+			`SELECT substr(start_date, 1, 4) AS year, count(*) AS tournaments FROM tournaments
+			WHERE provincia = ?1 AND start_date IS NOT NULL GROUP BY year ORDER BY year DESC`
+		)
+		.bind(province)
+		.all<ProvinceYear>()
+	return results
+}
+
+/**
+ * Los torneos de una provincia: los próximos (los PAGE_SIZE más cercanos) y los
+ * PAGE_SIZE últimos que ya han empezado.
+ */
+export async function getProvinceRecent(
+	db: D1Database,
+	province: string,
+	today: string
+): Promise<{ upcoming: TournamentListRow[]; started: TournamentListRow[] }> {
+	const list = (when: string, order: string) =>
+		db
+			.prepare(
+				`SELECT ${COLUMNS}, ${PLAYERS} FROM tournaments t
+				WHERE t.provincia = ?1 AND t.start_date ${when} ?2 ORDER BY ${order} LIMIT ${PAGE_SIZE}`
+			)
+			.bind(province, today)
+	const [upcoming, started] = await db.batch<TournamentListRow>([list('>', SOONEST_FIRST), list('<=', NEWEST_FIRST)])
+	return { upcoming: upcoming.results, started: started.results }
+}
+
+/**
+ * Todos los torneos de una provincia que empiezan en `year`, los más recientes
+ * primero. Sin paginar: con query, un buscador no llegaría a las demás páginas
+ * (robots.txt), y la que más tiene, Madrid en 2026, son 228.
+ */
+export async function getProvinceYear(db: D1Database, province: string, year: string): Promise<TournamentListRow[]> {
+	const { results } = await db
+		.prepare(
+			`SELECT ${COLUMNS}, ${PLAYERS} FROM tournaments t
+			WHERE t.provincia = ?1 AND t.start_date BETWEEN ?2 AND ?3 ORDER BY ${NEWEST_FIRST}`
+		)
+		.bind(province, `${year}-01-01`, `${year}-12-31`)
+		.all<TournamentListRow>()
+	return results
+}
+
 /**
  * La pestaña «Emparejados»: los torneos que cumplen los filtros y tienen
  * emparejada la próxima ronda, que sigue por jugar (`now`, en hora local),

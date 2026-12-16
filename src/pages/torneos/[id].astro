@@ -30,6 +30,7 @@ import { formatCount, formatNumber, formatPoints, formatRange, formatRoundTime }
 import { CC_BY, CC_BY_SA } from '../../lib/licenses'
 import { ME_COOKIE, resolveMe } from '../../lib/me'
 import { dossierHref, pageParam, positiveInt, roundParam, withParams } from '../../lib/params'
+import { provinceByCode, provinceHref } from '../../lib/provincias'
 import { tournamentEvent } from '../../lib/structured-data'
 import { myPlace } from '../../lib/tu-torneo'
 import { canonicalHref, sourceName, sourceUrl } from '../../lib/urls'
@@ -46,6 +47,8 @@ const fromLichess = tournament.source === 'lichess'
 // Del archivo de la Federación Cántabra (ingest/fca), con licencia CC BY 4.0.
 const fromFca = tournament.source === 'fca'
 const today = madridDate(new Date())
+// La página de su provincia, que sólo lista los que tienen fecha de inicio.
+const province = tournament.startDate ? provinceByCode(tournament.provincia) : null
 // En un torneo individual la clasificación sustituye a los participantes en
 // cuanto la hay; en uno por equipos va encima de las plantillas. Los propios
 // de lichess no tienen.
@@ -285,6 +288,7 @@ const indexItems = sections.flatMap((s) => {
 				)
 			}
 			{championship && <a href={`/torneos/campeones#${championship.category}`}>Campeones de España</a>}
+			{province && <a href={provinceHref(province)}>Torneos en {province.place}</a>}
 		</p>
 	</header>
 

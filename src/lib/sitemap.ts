@@ -21,8 +21,15 @@ export type RecentKind = (typeof RECENT_KINDS)[number]
 /** Días desde el fin de un torneo en los que cuenta como reciente; también los que siguen o están por jugar. */
 export const RECENT_DAYS = 90
 
-/** Un trozo: las páginas fijas, lo reciente de un tipo o el n-ésimo (desde 1) de un tipo. */
-export type SitemapPart = { kind: 'paginas' } | { kind: RecentKind; n: 'recientes' } | { kind: SitemapKind; n: number }
+/** Trozos únicos: las páginas fijas y los torneos por provincia (lib/provincias.ts). */
+const SINGLE_KINDS = ['paginas', 'provincias'] as const
+
+/** Un trozo: uno único, lo reciente de un tipo o el n-ésimo (desde 1) de un tipo. */
+export type SitemapPart =
+	| { kind: 'paginas'; n?: undefined }
+	| { kind: 'provincias'; n?: undefined }
+	| { kind: RecentKind; n: 'recientes' }
+	| { kind: SitemapKind; n: number }
 
 /** Páginas fijas que se indexan; las búsquedas no (robots.txt). */
 export const STATIC_PAGES = [
@@ -37,12 +44,13 @@ export const STATIC_PAGES = [
 ]
 
 export function partName(part: SitemapPart): string {
-	return part.kind === 'paginas' ? part.kind : `${part.kind}-${part.n}`
+	return part.n === undefined ? part.kind : `${part.kind}-${part.n}`
 }
 
 /** El trozo de un nombre («partidas-3», «torneos-recientes»); null si no es ninguno. */
 export function parsePart(name: string | undefined): SitemapPart | null {
-	if (name === 'paginas') return { kind: 'paginas' }
+	const single = SINGLE_KINDS.find((kind) => name === kind)
+	if (single) return { kind: single }
 	const recent = RECENT_KINDS.find((kind) => name === `${kind}-recientes`)
 	if (recent) return { kind: recent, n: 'recientes' }
 	const match = /^(jugadores|torneos|partidas)-([1-9]\d{0,5})$/.exec(name ?? '')
@@ -52,7 +60,7 @@ export function parsePart(name: string | undefined): SitemapPart | null {
 /** Todos los trozos, con `counts` trozos de cada tipo (sitemapCounts). */
 export function sitemapParts(counts: Record<SitemapKind, number>): SitemapPart[] {
 	return [
-		{ kind: 'paginas' },
+		...SINGLE_KINDS.map((kind) => ({ kind })),
 		...RECENT_KINDS.map((kind) => ({ kind, n: 'recientes' as const })),
 		...SITEMAP_KINDS.flatMap((kind) => Array.from({ length: counts[kind] }, (_, i) => ({ kind, n: i + 1 })))
 	]
@@ -68,14 +76,13 @@ const lastmodTag = (date: string | null | undefined) => (date ? `<lastmod>${esca
 
 /**
  * Índice con los trozos, en el dominio (`site`). Los recientes llevan `updated`,
- * la fecha de los totales (sitemapCounts); los demás no, porque casi ninguno
- * cambia y no se sabe cuál.
+ * la fecha de los totales (sitemapCounts); los demás no: de los grandes casi
+ * ninguno cambia y no se sabe cuál, y la lista de provincias y años, tampoco.
  */
 export function sitemapIndex(parts: SitemapPart[], site: URL, updated: string | null = null): string {
 	const entries = parts.map((part) => {
 		const loc = escapeXml(canonicalHref(`/sitemap/${partName(part)}.xml`, site))
-		const recent = part.kind !== 'paginas' && part.n === 'recientes'
-		return `<sitemap><loc>${loc}</loc>${lastmodTag(recent ? updated : null)}</sitemap>\n`
+		return `<sitemap><loc>${loc}</loc>${lastmodTag(part.n === 'recientes' ? updated : null)}</sitemap>\n`
 	})
 	return `${XML_HEAD}<sitemapindex ${XMLNS}>\n${entries.join('')}</sitemapindex>\n`
 }

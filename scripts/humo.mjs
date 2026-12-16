@@ -46,6 +46,8 @@ const CHECKS = [
 	html('/', '<ul class="cards"', 200, structuredData('WebSite')),
 	// Las rondas emparejadas, todas: unas 750 filas. Su consulta va antes de pintar: si falla, es un 500.
 	html('/torneos?cuando=emparejados', 'Emparejados'),
+	// Los torneos de una provincia: unas 2.300 filas, en tres consultas.
+	html('/torneos/provincia/alava', 'Torneos de ajedrez en Álava</h1>'),
 	html('/jugadores', 'Ranking de España'),
 	html('/jugadores/2285525', '<title>David Anton Guijarro'),
 	html('/partidas/53051', '<visor-partida'),

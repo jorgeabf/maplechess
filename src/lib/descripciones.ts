@@ -87,6 +87,18 @@ export function tournamentDescription(t: DescribedTournament): string {
 	)
 }
 
+/**
+ * «Próximos y últimos torneos de ajedrez en Valencia, con sus jugadores,
+ * clasificaciones y partidas. 745 torneos desde 2015.» Con `year`, los de ese año.
+ */
+export function provinceDescription(place: string, total: number, first: string | null, year: string | null): string {
+	const contents = 'con sus jugadores, clasificaciones y partidas'
+	const count = formatCount(total, 'torneo', 'torneos')
+	if (year) return clip(`${count} de ajedrez en ${place} en ${year}, ${contents}.`)
+	const since = first ? ` ${count} desde ${first}.` : ''
+	return clip(`Próximos y últimos torneos de ajedrez en ${place}, ${contents}.${since}`)
+}
+
 /** El título de la ficha: «David Anton Guijarro: ELO y partidas de ajedrez», o más corto si no cabe. */
 export function playerTitle(name: string): string {
 	const full = `${name}: ELO y partidas de ajedrez`

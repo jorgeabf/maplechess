@@ -1,0 +1,49 @@
+---
+// Tabla de torneos: la de /torneos y las de cada provincia. En el móvil, cada
+// torneo en un bloque (.stack), y cada cifra lleva su rótulo, sólo si la hay.
+import type { TournamentListRow } from '../lib/db/tournaments'
+import { formatNumber, formatRange } from '../lib/format'
+
+interface Props {
+	rows: readonly TournamentListRow[]
+	/** Con la columna de las partidas: los próximos no las tienen. */
+	games: boolean
+}
+
+const { rows, games } = Astro.props
+---
+
+<div class="table-wrap stack">
+	<table class="data-table">
+		<thead>
+			<tr>
+				<th scope="col">Torneo</th>
+				<th scope="col">Fechas</th>
+				<th scope="col">Lugar</th>
+				<th scope="col" class="end">Jugadores</th>
+				{games && <th scope="col" class="end">Partidas</th>}
+			</tr>
+		</thead>
+		<tbody>
+			{
+				rows.map((t) => (
+					<tr>
+						<td class="wrap">
+							<a href={`/torneos/${t.id}`}>{t.name}</a>
+							{t.type === 'team' && (
+								<>
+									{' '}
+									<span class="tag">Equipos</span>
+								</>
+							)}
+						</td>
+						<td class="num">{formatRange(t.startDate, t.endDate)}</td>
+						<td class="city">{t.city}</td>
+						<td class="end num">{t.players ? <><span class="cell-label" aria-hidden="true">Jugadores </span>{formatNumber(t.players)}</> : null}</td>
+						{games && <td class="end num">{t.gamesCount ? <><span class="cell-label" aria-hidden="true">Partidas </span>{formatNumber(t.gamesCount)}</> : null}</td>}
+					</tr>
+				))
+			}
+		</tbody>
+	</table>
+</div>
