@@ -22,7 +22,7 @@
     "db:migrate:remote": "wrangler d1 migrations apply DB --remote"
   },
   "dependencies": {
-    "@astrojs/cloudflare": "14.4.10",
+    "@astrojs/cloudflare": "14.4.11",
     "@lichess-org/chessground": "10.5.0",
     "astro": "7.4.14",
     "chessops": "0.15.2",
